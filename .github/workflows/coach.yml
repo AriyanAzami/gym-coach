@@ -34,7 +34,7 @@ concurrency:
 jobs:
   run:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 60
 
     env:
       JOB_ID: ${{ github.event.client_payload.job_id || inputs.job_id }}
