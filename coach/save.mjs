@@ -13,6 +13,7 @@ import { pathToFileURL } from 'node:url';
 import { serviceClient, rows, getJob, setJobStatus, shortError } from './lib/db.mjs';
 import { validateBlock } from './validate.mjs';
 import { validateRules } from './lib/rules.mjs';
+import { classifyFailure } from './lib/classify.mjs';
 
 const BLOCK_KINDS = ['block', 'revise_block'];
 const norm = (s) => String(s ?? '').trim().toLowerCase();
@@ -173,6 +174,7 @@ export function rowsForBlock(plan, { jobId, library }) {
 }
 
 async function saveBlock(client, job, context) {
+  if (!existsSync('work/output.json')) throw new Error(missingOutput('work/output.json'));
   const plan = JSON.parse(readFileSync('work/output.json', 'utf8'));
 
   const failures = validateBlock(plan, context);
@@ -297,8 +299,21 @@ async function applyJournalChanges(client, job, context) {
   return problems.length > 0 ? problems.join('; ') : null;
 }
 
+/* The run exited without writing its file. The log decides why, through the
+   classifier, so only a constant phrase ever reaches the job row. */
+export function missingOutput(file, log = null) {
+  let why = 'unclassified';
+  try {
+    const text = log ?? (existsSync('work/claude.log') ? readFileSync('work/claude.log', 'utf8') : '');
+    why = classifyFailure(text);
+  } catch {
+    // keep the default
+  }
+  return `${file} was not written (${why})`;
+}
+
 function readMarkdown(job, context) {
-  if (!existsSync('work/output.md')) throw new Error('work/output.md was not written');
+  if (!existsSync('work/output.md')) throw new Error(missingOutput('work/output.md'));
   const text = readFileSync('work/output.md', 'utf8').trim();
   if (!text) throw new Error('work/output.md is empty');
   const meta = collectRunMeta(job, context, text.length);

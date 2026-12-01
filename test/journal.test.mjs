@@ -62,9 +62,10 @@ test('a journal turn carries its history and never spends the field notes', () =
   assert.equal(ctx.coach_notes.length, 1);
 });
 
-test('an ordinary ask still spends the field notes and has no history', () => {
+test('an ordinary ask reads the field notes without spending them, and has no history', () => {
   const ctx = buildContext(ctxData(), { id: 'j-1', kind: 'ask', instructions: '[model=opus effort=high]\nhi' });
-  assert.deepEqual(ctx.consumed_note_ids, ['n-1']);
+  assert.deepEqual(ctx.consumed_note_ids, []);
+  assert.equal(ctx.coach_notes.length, 1);
   assert.equal(ctx.journal_history, undefined);
 });
 

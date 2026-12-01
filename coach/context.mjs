@@ -8,10 +8,12 @@
 
 import { writeFileSync, mkdirSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
+import { plannedWeeklyVolume } from '../app/js/engine.js';
 import { serviceClient, rows, getJob, setJobStatus, shortError } from './lib/db.mjs';
 import { staleJobs, STALE_AFTER_MINUTES } from './lib/stale.mjs';
 
 const WEEKS_OF_HISTORY = 8;
+const PLAN_KINDS = ['block', 'revise_block'];
 
 /* Parses optional [model=opus|sonnet effort=low|medium|high|max target=rules|manual]
    directive prefix from job.instructions while keeping plain instructions intact. */
@@ -55,6 +57,53 @@ export function buildJournalHistory(jobs, currentId) {
       question: parseJobInstructions(j.instructions).instructions ?? '',
       answer: String(j.output_md).replace(META_RE, '').trim().slice(0, HISTORY_ANSWER_CHARS),
     }));
+}
+
+const ADHERENCE_WEEKS = 4;
+const DAY_MS = 86400000;
+
+/* Pure: what the active block promises per muscle at the observed training rate,
+   against what was actually logged in the last complete weeks. A plan is judged
+   by what gets done, so the coach sees both side by side. */
+export function buildAdherence(data, rules, nowIso) {
+  const block = data.blocks.find((b) => b.status === 'active');
+  if (!block || !rules?.volume || !Array.isArray(rules.priority)) return null;
+
+  const days = data.days.filter((d) => d.block_id === block.id);
+  const dayIds = new Set(days.map((d) => d.id));
+  const slots = data.slots.filter((s) => dayIds.has(s.day_id));
+  const planned = plannedWeeklyVolume({
+    days, slots, exercises: data.exercises, rules,
+    perWeekRate: data.trainingRate?.per_week_4w ?? null,
+  });
+
+  // The week that contains `now` is still being trained, so it is left out.
+  const now = nowIso ? Date.parse(nowIso) : null;
+  const weeks = [...new Set(data.weeklyVolume.map((r) => r.week_start))]
+    .filter((w) => now === null || Date.parse(w) + 7 * DAY_MS <= now)
+    .sort()
+    .slice(-ADHERENCE_WEEKS);
+  if (weeks.length === 0) return { weeks_counted: 0, muscles: [] };
+
+  const executed = (muscle) => data.weeklyVolume
+    .filter((r) => r.muscle === muscle && weeks.includes(r.week_start))
+    .reduce((sum, r) => sum + Number(r.total_sets ?? 0), 0) / weeks.length;
+  const round = (n) => Math.round(n * 100) / 100;
+
+  return {
+    weeks_counted: weeks.length,
+    muscles: planned
+      .filter((p) => rules.priority.includes(p.muscle))
+      .map((p) => {
+        const done = round(executed(p.muscle));
+        return {
+          muscle: p.muscle,
+          planned_weekly_sets: p.sets,
+          executed_weekly_sets: done,
+          executed_over_planned: p.sets > 0 ? round(done / p.sets) : null,
+        };
+      }),
+  };
 }
 
 /* Pure: turns the fetched rows into the document the model reads. Separated from
@@ -178,9 +227,10 @@ export function buildContext(data, job) {
 
     decisions: data.decisions.map((d) => ({ date: d.date, title: d.title, body: d.body })),
     coach_notes: unconsumed.map((n) => ({ body: n.body, created_at: n.created_at })),
-    // A conversation turn reads the field notes but does not use them up: they
-    // are meant for the next plan.
-    consumed_note_ids: journal ? [] : unconsumed.map((n) => n.id),
+    adherence: buildAdherence(data, rulesDoc?.body_json ?? null, job.created_at ?? null),
+    // Field notes are meant for the next plan. Only a job that writes a plan uses
+    // them up; a question, a check-in or a Journal turn only reads them.
+    consumed_note_ids: PLAN_KINDS.includes(job.kind) ? unconsumed.map((n) => n.id) : [],
     ...(journal ? { journal_history: buildJournalHistory(data.journal ?? [], job.id) } : {}),
   };
 }

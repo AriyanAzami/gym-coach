@@ -68,8 +68,10 @@ jobs:
             const j = c.job || {};
             const k = j.kind === 'ask' && j.mode === 'journal' ? 'journal' : j.kind;
             if (!kinds.includes(k)) { process.exit(1); }
-            const m = c.job && c.job.model === 'sonnet' ? 'sonnet' : 'opus';
-            const e = c.job && ['low', 'medium', 'high', 'max'].includes(c.job.effort) ? c.job.effort : 'high';
+            const plan = k === 'block' || k === 'revise_block';
+            const m = !plan && c.job && c.job.model === 'sonnet' ? 'sonnet' : 'opus';
+            const asked = c.job && ['low', 'medium', 'high', 'max'].includes(c.job.effort) ? c.job.effort : 'high';
+            const e = plan && (asked === 'low' || asked === 'medium') ? 'high' : asked;
             fs.appendFileSync(process.env.GITHUB_OUTPUT, 'kind=' + k + '\nmodel=' + m + '\neffort=' + e + '\n');
           "
 
@@ -88,13 +90,27 @@ jobs:
           KIND: ${{ steps.prompt.outputs.kind }}
           MODEL: ${{ steps.prompt.outputs.model }}
         run: |
-          claude -p "$(cat "coach/prompts/$KIND.md")" \
-            --model "$MODEL" \
-            --max-turns 40 \
-            --tools "Read,Write,Edit,Bash" \
-            --allowedTools "Read" "Edit(work/**)" "Bash(node coach/validate.mjs:*)" \
-            --disallowedTools "mcp__*" "WebFetch" "WebSearch" \
-            > work/claude.log 2>&1
+          run_coach() {
+            claude -p "$(cat "coach/prompts/$KIND.md")" \
+              --model "$MODEL" \
+              --max-turns 40 \
+              --tools "Read,Write,Edit,Bash" \
+              --allowedTools "Read" "Edit(work/**)" "Bash(node coach/validate.mjs:*)" \
+              --disallowedTools "mcp__*" "WebFetch" "WebSearch" \
+              >> work/claude.log 2>&1
+          }
+          case "$KIND" in
+            block|revise_block) OUT=work/output.json ;;
+            *) OUT=work/output.md ;;
+          esac
+          : > work/claude.log
+          run_coach || echo "first attempt exited non-zero"
+          # One retry when the run finished without writing its file: that is a
+          # one-off model slip often enough to be worth a second go.
+          if [ ! -s "$OUT" ]; then
+            echo "no output written, retrying once"
+            run_coach
+          fi
 
       # Anything the model changed outside work/ is discarded and dependencies
       # are reinstalled from the lockfile before the secrets come back. always()
