@@ -49,6 +49,11 @@
                 "non_negotiable": { "type": "boolean" },
                 "cut_order": { "type": ["integer", "null"], "minimum": 1, "maximum": 20 },
                 "notes": { "type": ["string", "null"], "maxLength": 300 },
+                "justification": {
+                  "description": "Why this exercise earns a place beside another with the same muscle and movement pattern. Needed only when rules.redundancy would otherwise reject the block.",
+                  "type": ["string", "null"],
+                  "maxLength": 400
+                },
                 "new": {
                   "description": "Required when the exercise is not already in the library, and forbidden when it is.",
                   "type": "object",

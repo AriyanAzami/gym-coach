@@ -162,6 +162,12 @@
             }
           }
         },
+        "rest_ceiling_factor": {
+          "description": "Optional. A slot may not rest longer than this multiple of the longest rest above. Absent means no ceiling.",
+          "type": "number",
+          "minimum": 1,
+          "maximum": 10
+        },
         "supersets": {
           "enum": [
             "none",
@@ -217,10 +223,32 @@
           ]
         },
         "priority_tolerance": {
-          "description": "How far a lower-priority muscle may exceed a higher-priority one, as a fraction of the higher one's sets, before the plan is rejected. 0 demands strict order; 1 effectively disables the check.",
+          "description": "How far a lower-priority muscle may exceed a higher-priority one, as a fraction of the higher one's sets, before the plan is flagged. 0 demands strict order; 1 effectively disables the check.",
           "type": "number",
           "minimum": 0,
           "maximum": 1
+        },
+        "priority_enforcement": {
+          "description": "Optional. fail: a plan outside the tolerance is rejected. warn: it is accepted, the validator prints a note, and the rationale must answer it. Absent means fail.",
+          "enum": [
+            "fail",
+            "warn"
+          ]
+        }
+      }
+    },
+    "redundancy": {
+      "description": "Optional. Guards against stacking near-identical exercises. Exercises carry one tag starting with pattern: (for example pattern:lateral_raise). Two different exercises in a block with the same primary muscle and the same pattern are redundant unless each carries a justification.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "max_exercises_per_pattern"
+      ],
+      "properties": {
+        "max_exercises_per_pattern": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10
         }
       }
     },

@@ -18,8 +18,11 @@ test('the schema declares draft 2020-12 and forbids extra sections', () => {
   assert.equal(rulesSchema.additionalProperties, false);
 });
 
-test('every section is required', () => {
-  const sections = Object.keys(rulesSchema.properties);
+// Sections added after rules v2 shipped are optional so older documents still validate.
+const OPTIONAL_SECTIONS = ['redundancy'];
+
+test('every section is required except the optional ones', () => {
+  const sections = Object.keys(rulesSchema.properties).filter((s) => !OPTIONAL_SECTIONS.includes(s));
   assert.deepEqual([...rulesSchema.required].sort(), sections.sort());
   for (const s of sections) {
     const r = clone();

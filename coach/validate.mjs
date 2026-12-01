@@ -43,7 +43,11 @@ function findWeights(value, path = '') {
   return found;
 }
 
-export function validateBlock(plan, context) {
+const patternOf = (tags) => (tags ?? []).filter((t) => String(t).startsWith('pattern:'));
+
+/* `warnings`, when given, collects notes that do not fail the plan but that the
+   rationale has to answer. They never enter the returned failures. */
+export function validateBlock(plan, context, warnings = []) {
   const failures = [];
   const add = (message) => failures.push(message);
 
@@ -81,6 +85,8 @@ export function validateBlock(plan, context) {
   const restBounds = rules.session.rest_s;
   const banned = new Set(rules.constraints.banned_movement_tags ?? []);
   const unavailable = new Set(rules.constraints.equipment_unavailable ?? []);
+  const unavailableNames = new Set([...unavailable].map(norm));
+  const redundancyRule = rules.redundancy ?? null;
   const placement = rules.warmup.core_mobility_placement;
 
   for (const day of plan.days) {
@@ -121,10 +127,17 @@ export function validateBlock(plan, context) {
         }
       }
 
+      // The list holds equipment kinds and, in practice, exercise names too.
       const equipment = known?.equipment ?? s?.new?.equipment;
-      if (equipment && unavailable.has(equipment)) {
-        add(`${where} slot ${s.position} uses "${s.exercise}", which needs ${equipment}, `
-          + 'and that equipment is listed in rules.constraints.equipment_unavailable.');
+      if ((equipment && unavailable.has(equipment)) || unavailableNames.has(norm(s?.exercise))) {
+        add(`${where} slot ${s.position} uses "${s.exercise}", `
+          + 'which is listed in rules.constraints.equipment_unavailable.');
+      }
+
+      if (redundancyRule && patternOf(tags).length !== 1) {
+        add(`${where} slot ${s.position} uses "${s.exercise}", which must carry exactly one `
+          + 'movement tag starting with "pattern:" so redundancy can be checked. '
+          + 'Tag the exercise in the library, or give the "new" block one pattern tag.');
       }
 
       // 6. Rest within the rules.
@@ -134,8 +147,9 @@ export function validateBlock(plan, context) {
         if (s.rest_s < lo) {
           add(`${where} slot ${s.position} rests ${s.rest_s}s, below the shortest rest in the rules (${lo}s).`);
         }
-        if (s.rest_s > hi * 2) {
-          add(`${where} slot ${s.position} rests ${s.rest_s}s, more than double the longest rest in the rules (${hi}s).`);
+        const ceilingFactor = rules.session.rest_ceiling_factor;
+        if (ceilingFactor && s.rest_s > hi * ceilingFactor) {
+          add(`${where} slot ${s.position} rests ${s.rest_s}s, above ${ceilingFactor} times the longest rest in the rules (${hi}s).`);
         }
       }
     }
@@ -192,6 +206,7 @@ export function validateBlock(plan, context) {
   }
 
   const tolerance = rules.volume.priority_tolerance;
+  const advisory = rules.volume.priority_enforcement === 'warn';
   const setsFor = new Map(volume.map((r) => [r.muscle, r.sets]));
   for (let i = 0; i < rules.priority.length; i += 1) {
     const higher = rules.priority[i];
@@ -201,8 +216,37 @@ export function validateBlock(plan, context) {
       const lowerSets = setsFor.get(lower) ?? 0;
       const allowed = higherSets * (1 + tolerance);
       if (lowerSets > allowed) {
-        add(`Priority: ${lower} gets ${lowerSets} sets a week but ${higher} is higher priority `
-          + `and gets only ${higherSets}. The tolerance allows up to ${round(allowed)}.`);
+        const text = `Priority: ${lower} gets ${lowerSets} sets a week but ${higher} is higher priority `
+          + `and gets only ${higherSets}. The tolerance allows up to ${round(allowed)}.`;
+        if (advisory) warnings.push(`${text} The rationale must say why this is right or change the plan.`);
+        else add(text);
+      }
+    }
+  }
+
+  // 10. Redundancy: different exercises, same muscle, same movement pattern.
+  if (redundancyRule) {
+    const groups = new Map();
+    for (const day of plan.days) {
+      for (const s of day.slots ?? []) {
+        const known = library.get(norm(s.exercise));
+        const muscle = known?.primary_muscle ?? s.new?.primary_muscle;
+        const pattern = patternOf(known?.movement_tags ?? s.new?.movement_tags)[0];
+        if (!muscle || !pattern) continue;
+        const key = `${muscle}|${pattern}`;
+        const group = groups.get(key) ?? { muscle, pattern, exercises: new Map() };
+        const entry = group.exercises.get(norm(s.exercise)) ?? { name: s.exercise, justified: false };
+        if (String(s.justification ?? '').trim()) entry.justified = true;
+        group.exercises.set(norm(s.exercise), entry);
+        groups.set(key, group);
+      }
+    }
+    for (const g of groups.values()) {
+      const list = [...g.exercises.values()];
+      if (list.length > redundancyRule.max_exercises_per_pattern && list.some((e) => !e.justified)) {
+        add(`Redundancy: ${list.map((e) => e.name).join(' and ')} are all ${g.pattern} for ${g.muscle}, `
+          + `above rules.redundancy.max_exercises_per_pattern of ${redundancyRule.max_exercises_per_pattern}. `
+          + 'Keep one, or give every one of them a "justification" that says what each adds.');
       }
     }
   }
@@ -238,16 +282,19 @@ function main(argv) {
   const contextPath = arg('--context', 'work/context.json');
 
   let failures;
+  const warnings = [];
   try {
     failures = validateBlock(
       JSON.parse(readFileSync(planPath, 'utf8')),
       JSON.parse(readFileSync(contextPath, 'utf8')),
+      warnings,
     );
   } catch (err) {
     console.error(`Could not read the plan or the context: ${err.message}`);
     return 1;
   }
 
+  warnings.forEach((w, i) => console.log(`note ${i + 1}: ${w}`));
   if (failures.length === 0) {
     console.log('ok');
     return 0;

@@ -35,6 +35,7 @@
       "compound": 120,
       "isolation": 60
     },
+    "rest_ceiling_factor": 2,
     "supersets": "isolation_only"
   },
   "volume": {
