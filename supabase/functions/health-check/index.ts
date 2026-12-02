@@ -43,6 +43,10 @@ ${WEEKS_OF_HISTORY} weeks of sessions with every set, derived views, the active
 block, recent coach-job statuses, and the findings a deterministic checker
 already produced.
 
+\`exercises\` is the whole library of movements the owner has ever used, not the
+plan. Only \`active_block\` says what is prescribed: never report a library
+exercise as part of the block unless it appears in \`active_block\`.
+
 Look for what the checker cannot see: a plan that drifts from the rules,
 exercises that keep getting skipped, effort trends, inconsistencies between the
 block and what was actually done, odd numbers in the sets, anything that looks
