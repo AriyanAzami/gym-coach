@@ -22,7 +22,7 @@ const EXPECTED = {
   lift_history: ['user_id', 'session_id', 'date', 'exercise_id', 'session_exercise_id', 'set_no', 'weight', 'unit', 'reps', 'partial'],
   lift_state: ['user_id', 'exercise_id', 'name', 'primary_muscle', 'equipment', 'load_mode', 'flag', 'active',
     'last_date', 'last_weight', 'last_unit', 'last_reps', 'last_full_reps', 'last_sets',
-    'sessions_since_change', 'stall_count'],
+    'sessions_since_change', 'stall_count', 'floor_miss_count', 'last_weight_delta'],
   rotation_next: ['user_id', 'block_id', 'day_index', 'reason', 'day_id', 'day_name', 'warmup_note'],
   training_rate: ['user_id', 'per_week_4w', 'per_week_8w', 'last_session_date'],
   weekly_muscle_volume: ['user_id', 'week_start', 'muscle', 'direct_sets', 'indirect_sets', 'total_sets'],
@@ -32,7 +32,7 @@ const EXPECTED = {
    harmlessly; one of these going missing breaks a screen. */
 const READ_BY_CODE = {
   lift_state: ['exercise_id', 'primary_muscle', 'equipment', 'load_mode', 'flag',
-    'last_date', 'last_weight', 'last_unit', 'last_reps', 'last_full_reps', 'last_sets', 'stall_count'],
+    'last_date', 'last_weight', 'last_unit', 'last_reps', 'last_full_reps', 'last_sets', 'stall_count', 'floor_miss_count', 'last_weight_delta'],
   rotation_next: ['block_id', 'day_index', 'day_id', 'reason'],
   weekly_muscle_volume: ['week_start', 'muscle', 'total_sets', 'direct_sets'],
   training_rate: ['per_week_4w'],

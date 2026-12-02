@@ -150,3 +150,31 @@ test('the example holds no real training numbers', () => {
   assert.doesNotMatch(text, /@[a-z0-9.-]+\.[a-z]{2,}/i);
   assert.doesNotMatch(text, /[0-9a-f]{32}/i);
 });
+
+test('stall.floor_miss_sessions is optional and bounded', () => {
+  const ok = clone();
+  ok.stall.floor_miss_sessions = 2;
+  assert.deepEqual(validateRules(ok), []);
+  for (const bad of [0, 21, 1.5, 'two']) {
+    const r = clone();
+    r.stall.floor_miss_sessions = bad;
+    assert.match(validateRules(r).join('\n'), /floor_miss_sessions/, String(bad));
+  }
+});
+
+test('deload.triggers.effort_trend is optional, complete and bounded', () => {
+  const ok = clone();
+  ok.deload.triggers.effort_trend = { sessions: 3, lifts_down: 2 };
+  assert.deepEqual(validateRules(ok), []);
+  const missing = clone();
+  missing.deload.triggers.effort_trend = { sessions: 3 };
+  assert.match(validateRules(missing).join('\n'), /lifts_down/);
+  const extra = clone();
+  extra.deload.triggers.effort_trend = { sessions: 3, lifts_down: 2, x: 1 };
+  assert.ok(validateRules(extra).length > 0);
+  for (const sessions of [1, 11]) {
+    const r = clone();
+    r.deload.triggers.effort_trend = { sessions, lifts_down: 2 };
+    assert.match(validateRules(r).join('\n'), /sessions/, String(sessions));
+  }
+});

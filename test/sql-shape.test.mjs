@@ -9,7 +9,8 @@ const sql = readdirSync(DIR)
   .filter((f) => f.endsWith('.sql'))
   .sort()
   .map((f) => readFileSync(`${DIR}/${f}`, 'utf8'))
-  .join('\n');
+  .join('\n')
+  .replace(/\r\n/g, '\n');
 
 const tableNames = [...sql.matchAll(/create table (\w+) \(/g)].map((m) => m[1]);
 
@@ -203,4 +204,13 @@ test('rotation_next has no built-in complete_fraction fallback', () => {
   assert.doesNotMatch(body, /coalesce\([^)]*complete_fraction/);
   assert.doesNotMatch(body, /coalesce\(f\.cf/);
   assert.doesNotMatch(body, /(?<![\w.'])0\.\d+/);
+});
+
+test('lift_state appends floor_miss_count and last_weight_delta after stall_count', () => {
+  const body = viewBody('lift_state');
+  const at = (needle) => body.lastIndexOf(needle);
+  assert.ok(at('as stall_count') > 0);
+  assert.ok(at('as floor_miss_count') > at('as stall_count'));
+  assert.ok(at('r.last_weight_delta') > at('as floor_miss_count'));
+  assert.match(body, /security_invoker = true/);
 });

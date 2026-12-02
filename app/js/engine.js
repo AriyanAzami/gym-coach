@@ -79,10 +79,19 @@ export function restForSlot(slot, exercise, rules) {
 
 /* The next intervention for a stalled lift, or null. Interventions are applied
    in order, one per stalled exposure past the trigger, and the last one holds. */
+function stallCount(state, rules) {
+  const repeated = state?.stall_count ?? 0;
+  const trigger = rules?.stall?.sessions_to_trigger;
+  const floorAt = rules?.stall?.floor_miss_sessions;
+  const misses = state?.floor_miss_count ?? 0;
+  if (typeof floorAt !== 'number' || typeof trigger !== 'number' || misses < floorAt) return repeated;
+  return Math.max(repeated, trigger + (misses - floorAt));
+}
+
 function stallLabel(state, rules) {
   const trigger = rules?.stall?.sessions_to_trigger;
   const list = rules?.stall?.interventions ?? [];
-  const count = state?.stall_count ?? 0;
+  const count = stallCount(state, rules);
   if (typeof trigger !== 'number' || list.length === 0 || count < trigger) return null;
   return list[Math.min(count - trigger, list.length - 1)];
 }
@@ -492,7 +501,7 @@ export function deloadDue({ liftState, sessions, activeBlock, rules, today }) {
   const stallAt = rules?.stall?.sessions_to_trigger;
 
   const stalled = (liftState ?? [])
-    .filter((s) => s.active !== false && typeof stallAt === 'number' && (s.stall_count ?? 0) >= stallAt);
+    .filter((s) => s.active !== false && typeof stallAt === 'number' && stallCount(s, rules) >= stallAt);
   if (typeof triggers.stalled_exercises === 'number' && stalled.length >= triggers.stalled_exercises) {
     reasons.push({
       code: 'stalls',
@@ -509,6 +518,23 @@ export function deloadDue({ liftState, sessions, activeBlock, rules, today }) {
       code: 'effort',
       text: `Effort ${lastTrained.effort_1_10}/10 on ${lastTrained.date}; the rules flag anything above ${triggers.effort_above}.`,
     });
+  }
+
+  const trend = triggers.effort_trend;
+  if (trend && typeof trend.sessions === 'number' && typeof trend.lifts_down === 'number') {
+    const efforts = (sessions ?? [])
+      .filter((s) => s.kind === 'training' && (s.status === 'done' || s.status === 'partial')
+        && typeof s.effort_1_10 === 'number')
+      .sort((a, b) => String(a.date).localeCompare(String(b.date)))
+      .slice(-trend.sessions);
+    const down = (liftState ?? []).filter((s) => s.active !== false && (s.last_weight_delta ?? 0) < 0).length;
+    if (efforts.length === trend.sessions && efforts.at(-1).effort_1_10 > efforts[0].effort_1_10
+        && down >= trend.lifts_down) {
+      reasons.push({
+        code: 'effort_trend',
+        text: `Effort rose from ${efforts[0].effort_1_10} to ${efforts.at(-1).effort_1_10} over the last ${trend.sessions} sessions while ${down} lifts went down in weight; the rules call a deload at ${trend.lifts_down}.`,
+      });
+    }
   }
 
   const backstop = rules?.deload?.backstop_weeks;

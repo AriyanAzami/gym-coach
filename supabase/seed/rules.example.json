@@ -22,6 +22,7 @@
   },
   "stall": {
     "sessions_to_trigger": 3,
+    "floor_miss_sessions": 2,
     "interventions": [
       "move_earlier",
       "lengthen_rest",
@@ -69,7 +70,8 @@
   "deload": {
     "triggers": {
       "stalled_exercises": 3,
-      "effort_above": 9
+      "effort_above": 9,
+      "effort_trend": { "sessions": 3, "lifts_down": 2 }
     },
     "backstop_weeks": 12,
     "set_factor": 0.5

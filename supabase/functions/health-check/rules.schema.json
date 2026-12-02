@@ -116,6 +116,12 @@
           "minimum": 1,
           "maximum": 20
         },
+        "floor_miss_sessions": {
+          "description": "Consecutive sessions at the same weight in which a work set fell below the slot's rep_min. Counts as a stall even when the reps differed each time.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 20
+        },
         "interventions": {
           "description": "Applied in order, one per stall, as a label on the target.",
           "type": "array",
@@ -335,6 +341,16 @@
               "type": "integer",
               "minimum": 1,
               "maximum": 10
+            },
+            "effort_trend": {
+              "description": "Fires when logged effort rose across the last `sessions` trained sessions while at least `lifts_down` active lifts went down in weight at their latest session.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["sessions", "lifts_down"],
+              "properties": {
+                "sessions": { "type": "integer", "minimum": 2, "maximum": 10 },
+                "lifts_down": { "type": "integer", "minimum": 1, "maximum": 50 }
+              }
             }
           }
         },
