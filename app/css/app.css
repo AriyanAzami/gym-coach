@@ -1242,3 +1242,5 @@ ul.plain li .btn { margin-top: 6px; }
 
 .telemetry { margin: 4px 0 10px; }
 .telemetry summary { color: var(--muted); font-size: 14px; line-height: 20px; font-weight: 500; }
+
+.sub-table { margin-top: 12px; }

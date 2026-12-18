@@ -6,7 +6,7 @@ import * as store from './store.js';
 import { h, cleanText, markdown, fmtRest, extractJobMeta, encodeJobPrompt, toast, sheet, closeSheet, confirm, el, topbarTools, telemetryLine } from './ui.js';
 import { healthAlert } from './screens-health.js';
 import { nav } from './nav.js';
-import { plannedWeeklyVolume, ymd } from './engine.js';
+import { plannedWeeklyVolume, plannedGroupCoverage, planningRate, ymd } from './engine.js';
 
 const BLOCK_KINDS = ['block', 'revise_block'];
 
@@ -53,19 +53,50 @@ function daysView(blockId) {
   }).join('');
 }
 
+/* The rate the validator judges a plan at: planned breaks left out, upcoming
+   session caps applied. Falls back to the trailing rate. */
+function weeklyRate() {
+  const planned = planningRate({
+    sessions: store.state.sessions, availability: store.state.availability, today: ymd(new Date()),
+  })?.rate;
+  return typeof planned === 'number' && planned > 0 ? planned : store.state.trainingRate?.per_week_4w ?? null;
+}
+
+function coverageTable(d, rate) {
+  if (!store.state.rules?.coverage) return '';
+  const rows = plannedGroupCoverage({
+    days: d.days, slots: d.slots, exercises: store.state.exercises, rules: store.state.rules, perWeekRate: rate,
+  });
+  if (rows.length === 0) return '';
+  const status = (r) => [
+    r.shortBySets > 0 ? `short ${r.shortBySets} sets` : '',
+    r.shortByFrequency > 0 ? `${r.frequency} of ${r.min_weekly_frequency} sessions` : '',
+  ].filter(Boolean).join(', ') || 'met';
+  const body = rows.map((r) => `<tr class="${status(r) === 'met' ? '' : 'short'}">
+      <td>${h(r.group)}</td>
+      <td class="n">${r.sets}</td>
+      <td class="n">${r.min_weekly_sets}</td>
+      <td class="n">${r.frequency}</td>
+      <td class="n">${h(status(r))}</td>
+    </tr>`).join('');
+  return `<h3 class="sub-table">Region coverage</h3>
+    <table class="vol"><thead><tr><th>Region</th><th class="n">Direct sets</th><th class="n">Min</th><th class="n">Sessions/wk</th><th class="n">Status</th></tr></thead>
+    <tbody>${body}</tbody></table>`;
+}
+
 function volumeTable(blockId) {
   const d = detailOf(blockId);
   if (!d) return '';
+  const rate = weeklyRate();
   const rows = plannedWeeklyVolume({
     days: d.days,
     slots: d.slots,
     exercises: store.state.exercises,
     rules: store.state.rules,
-    perWeekRate: store.state.trainingRate?.per_week_4w ?? null,
+    perWeekRate: rate,
   });
   if (rows.length === 0) return '';
 
-  const rate = store.state.trainingRate?.per_week_4w;
   const body = rows.map((r, idx) => `<tr class="${r.shortBy > 0 ? 'short' : ''}">
       <td class="mono muted">${idx + 1}</td>
       <td>${h(r.muscle)}</td>
@@ -79,6 +110,7 @@ function volumeTable(blockId) {
       <span class="small muted">at ${rate ? `${rate}/week` : 'one cycle a week'}</span></div>
     <table class="vol"><thead><tr><th>#</th><th>Muscle</th><th class="n">Planned</th><th class="n">Min</th><th class="n">Status</th></tr></thead>
     <tbody>${body}</tbody></table>
+    ${coverageTable(d, rate)}
   </div>`;
 }
 
