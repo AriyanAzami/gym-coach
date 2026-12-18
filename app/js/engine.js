@@ -428,6 +428,40 @@ export function plannedGroupCoverage({ days, slots, exercises, rules, perWeekRat
   });
 }
 
+/* Where body weight stands against the nutrition rules: the latest weekly
+   average, the latest three-week rate, which side of the gain band it falls on,
+   and the daily protein target at the current weight. body_trend is in kg. */
+export function bodyStatus({ bodyTrend, rules }) {
+  const weeks = [...(bodyTrend ?? [])]
+    .filter((w) => w.avg_weight !== null && w.avg_weight !== undefined)
+    .sort((a, b) => String(a.week_start).localeCompare(String(b.week_start)));
+  if (weeks.length === 0) return null;
+
+  const latest = weeks.at(-1);
+  const rated = weeks.filter((w) => w.rate_3w !== null && w.rate_3w !== undefined).at(-1) ?? null;
+  const latestKg = Number(latest.avg_weight);
+  const rate = rated ? Number(rated.rate_3w) : null;
+  const band = rules?.nutrition?.gain_band_kg_per_week ?? null;
+  const perKg = rules?.nutrition?.protein_g_per_kg ?? null;
+
+  let verdict = 'not_enough_data';
+  if (rate !== null && Array.isArray(band)) {
+    if (rate < band[0]) verdict = 'below_band';
+    else if (rate > band[1]) verdict = 'above_band';
+    else verdict = 'in_band';
+  }
+
+  return {
+    latest_kg: latestKg,
+    latest_week_start: latest.week_start,
+    rate_kg_per_week: rate,
+    rate_week_start: rated?.week_start ?? null,
+    band_kg_per_week: band,
+    verdict,
+    protein_g_per_day: perKg ? Math.round(perKg * latestKg) : null,
+  };
+}
+
 /* Parses Apple Fitness / Apple Watch workout text (from iOS Live Text OCR, an
    iOS Shortcut, or a quick paste) into the finish-session fields. Handles one
    or two screenshots concatenated in any order. */

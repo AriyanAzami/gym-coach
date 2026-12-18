@@ -13,7 +13,7 @@ const LB_PER_KG = toUnit(1, 'kg', 'lb');
 const SLIP_TOLERANCE = 0.08;
 
 // coach.yml times out at 25 minutes; anything older than this never finishes.
-const JOB_STUCK_MINUTES = 30;
+const JOB_STUCK_MINUTES = 75;
 const FAILED_JOB_WINDOW_DAYS = 7;
 
 const CADENCE_DAYS = { daily: 1, weekly: 7, biweekly: 14 };

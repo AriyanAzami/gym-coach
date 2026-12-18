@@ -8,7 +8,9 @@
 
 import { writeFileSync, mkdirSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { plannedWeeklyVolume, isoWeekStart, addDays } from '../app/js/engine.js';
+import {
+  plannedWeeklyVolume, plannedGroupCoverage, bodyStatus, isoWeekStart, addDays,
+} from '../app/js/engine.js';
 import { serviceClient, rows, getJob, setJobStatus, shortError } from './lib/db.mjs';
 import { staleJobs, STALE_AFTER_MINUTES } from './lib/stale.mjs';
 
@@ -185,10 +187,15 @@ export function buildContext(data, job) {
     .sort((a, b) => String(b.created_at ?? '').localeCompare(String(a.created_at ?? '')));
 
   const unconsumed = data.notes.filter((n) => !n.consumed_by_job);
+  const rules = rulesDoc?.body_json ?? null;
+  const activeBlock = data.blocks.find((b) => b.status === 'active') ?? null;
+  const activeDays = activeBlock ? data.days.filter((d) => d.block_id === activeBlock.id) : [];
+  const activeDayIds = new Set(activeDays.map((d) => d.id));
   const journal = parsedJob.mode === 'journal';
 
   return {
     generated_for_job: job.id,
+    today: job.created_at ? String(job.created_at).slice(0, 10) : null,
     job: {
       kind: job.kind,
       instructions: parsedJob.instructions,
@@ -223,6 +230,21 @@ export function buildContext(data, job) {
     weekly_muscle_volume: data.weeklyVolume,
     training_rate: data.trainingRate,
     body_trend: data.bodyTrend,
+    body_status: bodyStatus({ bodyTrend: data.bodyTrend, rules }),
+    body_metrics: (data.bodyMetrics ?? []).map((m) => ({
+      date: m.date, weight: m.weight, unit: m.unit, waist_note: m.waist_note, arm_cm: m.arm_cm, notes: m.notes,
+    })),
+    availability: (data.availability ?? []).map((a) => ({
+      starts_on: a.starts_on, ends_on: a.ends_on, sessions_per_week: a.sessions_per_week,
+      max_session_min: a.max_session_min, reason: a.reason,
+    })),
+    current_block_coverage: plannedGroupCoverage({
+      days: activeDays,
+      slots: data.slots.filter((sl) => activeDayIds.has(sl.day_id)),
+      exercises: data.exercises,
+      rules,
+      perWeekRate: data.trainingRate?.per_week_4w ?? null,
+    }),
 
     current_block: withDays(data.blocks.find((b) => b.status === 'active') ?? null),
     previous_block: withDays(archived[0] ?? null),
@@ -248,7 +270,7 @@ async function fetchAll(client, job) {
   const sinceYmd = journal ? '1970-01-01' : since.toISOString().slice(0, 10);
 
   const [documents, exercises, sessions, liftState, weeklyVolume, trainingRate,
-    bodyTrend, blocks, decisions, notes] = await Promise.all([
+    bodyTrend, blocks, decisions, notes, bodyMetrics, availability] = await Promise.all([
     client.from('documents').select('*').then(rows),
     client.from('exercises').select('*').order('name').then(rows),
     client.from('sessions').select('*').gte('date', sinceYmd).order('date').then(rows),
@@ -259,6 +281,10 @@ async function fetchAll(client, job) {
     client.from('blocks').select('*').neq('status', 'archived').then(rows),
     client.from('decisions').select('*').order('date', { ascending: false }).limit(25).then(rows),
     client.from('coach_notes').select('*').is('consumed_by_job', null).then(rows),
+    client.from('body_metrics').select('*').gte('date', sinceYmd).order('date').then(rows),
+    // Optional until its migration is applied: a missing table reads as no windows.
+    client.from('availability').select('*').gte('ends_on', sinceYmd).order('starts_on')
+      .then((r) => (r.error ? [] : r.data ?? [])),
   ]);
 
   // The most recent archived block, for comparison, on top of the live ones.
@@ -292,7 +318,7 @@ async function fetchAll(client, job) {
   return {
     documents, exercises, sessions, sets, sessionExercises, liftState,
     weeklyVolume, trainingRate, bodyTrend, blocks: allBlocks, days, slots,
-    decisions, notes, journal: journalJobs,
+    decisions, notes, journal: journalJobs, bodyMetrics, availability,
   };
 }
 

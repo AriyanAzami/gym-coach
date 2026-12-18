@@ -31,6 +31,16 @@ holds against the latest logs, and a verdict of keep, retract or change.
 - If `session_screenshots` is present, read those image files whenever session
   heart rate, effort, calories or duration are relevant.
 
+## Body weight and schedule
+
+- `body_status` holds the latest weekly weight, the three-week rate against the
+  gain band in `rules.nutrition`, a verdict and the daily protein target. Use it
+  whenever the question touches weight, food, energy or progress.
+- `availability` holds dated windows the owner has told you about (exams,
+  travel, illness, busy weeks). `sessions_per_week` null means no training in
+  that window. Plan any advice around them, and never count a planned break as
+  missed training.
+
 ## What to write
 
 Write `work/output.md`: markdown, a direct reply to the message, in the voice of
@@ -50,9 +60,16 @@ If `job.write` is `true`, you may make a change, but only one the message
 clearly asks for. Never change anything on your own initiative. Say in the reply
 exactly what you changed.
 
-- Notes and decisions: write `work/writes.json`, an object with optional
-  `notes` (an array of short strings, saved as field notes for the next plan)
-  and `decisions` (an array of `{ "title": "...", "body": "..." }`).
+- Notes, decisions and schedule: write `work/writes.json`, an object with
+  optional `notes` (an array of short strings, saved as field notes for the next
+  plan), `decisions` (an array of `{ "title": "...", "body": "..." }`) and
+  `"availability"` (an array of `{ "starts_on": "YYYY-MM-DD", "ends_on":
+  "YYYY-MM-DD", "sessions_per_week": null or a number, "max_session_min": null or
+  a whole number, "reason": "..." }`). Record a window when the owner says they
+  cannot train, or can train less, over dates you can pin down ("exams 1 to 20
+  December"). If the dates are vague, ask for them in the reply instead of
+  guessing. A field note is used up by the next plan; an availability window is
+  not, so dated constraints belong in `availability`.
 - Rules: take `rules` from the context, apply the requested change, write the
   full object to `work/rules.json`, then run `node coach/validate.mjs --rules work/rules.json`
   and fix errors until it exits 0.

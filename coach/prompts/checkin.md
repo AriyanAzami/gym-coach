@@ -41,9 +41,15 @@ Cover, in this order:
    the rate in `training_rate`, and against `adherence`: what the block promises
    a week against what was actually logged. Show the arithmetic. Say which
    muscles are short and whether the plan, the schedule or the cut order is why.
-3. **Body.** The trend from `body_trend` against
-   `rules.nutrition.gain_band_kg_per_week`, and whether it is inside the band.
-4. **One recommendation.** Exactly one: the highest-value thing to change next,
+3. **Body.** Read `body_status`: the latest weight, the three-week rate
+   against `rules.nutrition.gain_band_kg_per_week`, the verdict and the daily
+   protein target in grams. Say whether to bulk, hold or cut from here, using the
+   rules' adjustment text, and whether the strength trend agrees. If the verdict
+   is not enough data, say which weigh-ins are missing.
+4. **Schedule.** Any `availability` window from `today` onwards: what it means
+   for the next weeks (sessions a week, session length, a full break) and how to
+   come back after a break. Skip this item if there are none.
+5. **One recommendation.** Exactly one: the highest-value thing to change next,
    and whether the fix belongs in the plan, the rules or the owner's habits.
 
 Every claim must cite a number from the context. No encouragement that is not

@@ -31,6 +31,16 @@ earlier was a mistake.
   (Apple Watch / Fitness workout screenshots) whenever session heart rate, effort,
   calories, or duration are relevant.
 
+## Body weight and schedule
+
+- `body_status` holds the latest weekly weight, the three-week rate against the
+  gain band in `rules.nutrition`, a verdict and the daily protein target. Use it
+  whenever the question touches weight, food, energy or progress.
+- `availability` holds dated windows the owner has told you about (exams,
+  travel, illness, busy weeks). `sessions_per_week` null means no training in
+  that window. Plan any advice around them, and never count a planned break as
+  missed training.
+
 ## What to write
 
 Write `work/output.md`: markdown, answering the question that was actually

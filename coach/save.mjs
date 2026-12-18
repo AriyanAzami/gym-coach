@@ -253,10 +253,11 @@ async function saveTargetDocument(client, job, context, target = context.job?.ta
 const clip = (v, max) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 
 /* Pure: what a Journal turn may write besides its reply. Nothing is accepted
-   unless the owner switched changes on for that turn, and only field notes and
-   decisions are accepted at all; everything else in the file is dropped. */
+   unless the owner switched changes on for that turn, and only field notes,
+   decisions and availability windows are accepted at all; everything else in
+   the file is dropped. */
 export function journalWrites(raw, context) {
-  const none = { notes: [], decisions: [] };
+  const none = { notes: [], decisions: [], availability: [] };
   if (context?.job?.mode !== 'journal' || context.job.write !== true) return none;
   if (!raw || typeof raw !== 'object') return none;
   const notes = (Array.isArray(raw.notes) ? raw.notes : [])
@@ -264,7 +265,22 @@ export function journalWrites(raw, context) {
   const decisions = (Array.isArray(raw.decisions) ? raw.decisions : [])
     .map((d) => ({ title: clip(d?.title, 200), body: clip(d?.body, 2000) || null }))
     .filter((d) => d.title).slice(0, 5);
-  return { notes, decisions };
+  const isDate = (v) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(v));
+  const inRange = (v, lo, hi) => typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= hi;
+  const availability = (Array.isArray(raw.availability) ? raw.availability : [])
+    .filter((a) => isDate(a?.starts_on) && isDate(a?.ends_on) && a.starts_on <= a.ends_on)
+    .filter((a) => a.sessions_per_week === null || a.sessions_per_week === undefined || inRange(a.sessions_per_week, 0, 14))
+    .filter((a) => a.max_session_min === null || a.max_session_min === undefined
+      || (Number.isInteger(a.max_session_min) && inRange(a.max_session_min, 1, 300)))
+    .map((a) => ({
+      starts_on: a.starts_on,
+      ends_on: a.ends_on,
+      sessions_per_week: a.sessions_per_week ?? null,
+      max_session_min: a.max_session_min ?? null,
+      reason: clip(a.reason, 300),
+    }))
+    .slice(0, 5);
+  return { notes, decisions, availability };
 }
 
 /* Returns a short problem description, or null. A failed change should not throw
@@ -283,8 +299,11 @@ async function applyJournalChanges(client, job, context) {
       if (writes.decisions.length > 0) {
         await client.from('decisions').insert(writes.decisions.map((d) => ({ ...d, user_id: userId }))).then(rows);
       }
+      if (writes.availability.length > 0) {
+        await client.from('availability').insert(writes.availability.map((a) => ({ ...a, user_id: userId }))).then(rows);
+      }
     } catch (err) {
-      problems.push(`notes or decisions: ${shortError(err)}`);
+      problems.push(`notes, decisions or availability: ${shortError(err)}`);
     }
   }
 
