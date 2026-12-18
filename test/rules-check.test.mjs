@@ -45,6 +45,10 @@ const CASES = [
   ['a null where an object belongs', mutate((r) => { r.rotation = null; })],
   ['an extra key in a nested object', mutate((r) => { r.session.rest_s.supersets = 1; })],
   ['a free-form map value of the wrong type', mutate((r) => { r.volume.min_weekly_sets.by_muscle.chest = 'ten'; })],
+  ['a coverage group missing its frequency floor', mutate((r) => { delete r.coverage.groups.lower.min_weekly_frequency; })],
+  ['a coverage group with no muscles', mutate((r) => { r.coverage.groups.lower.muscles = []; })],
+  ['a coverage section with no groups', mutate((r) => { r.coverage.groups = {}; })],
+  ['a coverage frequency above seven a week', mutate((r) => { r.coverage.groups.lower.min_weekly_frequency = 8; })],
   ['several faults at once', mutate((r) => {
     delete r.priority;
     r.units.weight = 'stone';

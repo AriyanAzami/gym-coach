@@ -62,3 +62,20 @@ test('only plan jobs use up the owner notes', () => {
     assert.deepEqual(ctx.coach_notes.map((n) => n.body), ['note'], `${kind} still reads them`);
   }
 });
+
+test('a week with nothing logged counts as zero instead of vanishing', () => {
+  const weeklyVolume = [
+    { week_start: '2026-11-02', muscle: 'back', total_sets: '4.00' },
+    { week_start: '2026-11-09', muscle: 'back', total_sets: '4.00' },
+    { week_start: '2026-11-23', muscle: 'back', total_sets: '4.00' },
+  ];
+  const a = buildAdherence(data({ weeklyVolume }), rules, '2026-11-30T00:00:00Z');
+  assert.equal(a.weeks_counted, 4);
+  assert.equal(a.muscles.find((m) => m.muscle === 'back').executed_weekly_sets, 3);
+});
+
+test('weeks before the first logged week are not counted as missed', () => {
+  const weeklyVolume = [{ week_start: '2026-11-23', muscle: 'back', total_sets: '4.00' }];
+  const a = buildAdherence(data({ weeklyVolume }), rules, '2026-11-30T00:00:00Z');
+  assert.equal(a.weeks_counted, 1);
+});

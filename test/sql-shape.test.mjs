@@ -214,3 +214,10 @@ test('lift_state appends floor_miss_count and last_weight_delta after stall_coun
   assert.ok(at('r.last_weight_delta') > at('as floor_miss_count'));
   assert.match(body, /security_invoker = true/);
 });
+
+test('body_trend converts every entry to kg before averaging', () => {
+  const views = [...sql.matchAll(/create (?:or replace )?view body_trend[\s\S]*?;\n/g)].map((m) => m[0]);
+  const latest = views.at(-1);
+  assert.match(latest, /case when unit = 'lb' then weight \* 0\.45359237 else weight end/);
+  assert.match(latest, /'kg'::text as unit/);
+});

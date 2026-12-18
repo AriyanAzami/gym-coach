@@ -30,6 +30,7 @@ const context = (patch = () => {}) => {
   const rules = structuredClone(seedRules);
   rules.redundancy = { max_exercises_per_pattern: 1 };
   rules.priority = ['back', 'shoulders'];
+  delete rules.coverage;
   rules.volume.min_weekly_sets = { default: 0, by_muscle: {} };
   rules.volume.priority_tolerance = 1;
   patch(rules);

@@ -14,7 +14,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { dirname, join } from 'node:path';
 import { checkAgainstSchema } from '../app/js/rules-check.js';
-import { plannedWeeklyVolume } from '../app/js/engine.js';
+import { plannedWeeklyVolume, plannedGroupCoverage } from '../app/js/engine.js';
 import { validateRules } from './lib/rules.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -78,6 +78,13 @@ export function validateBlock(plan, context, warnings = []) {
   for (const day of plan.days) {
     if (seenDayIndex.has(day?.day_index)) add(`Two days share day_index ${day.day_index}.`);
     seenDayIndex.add(day?.day_index);
+  }
+  // The rotation advances with (index + 1) % day count, so a gap in the
+  // numbering is a day that is never reached.
+  const dayIndexes = plan.days.map((d) => d?.day_index).sort((a, b) => a - b);
+  if (dayIndexes.some((v, i) => v !== i)) {
+    add(`Days must use day_index 0 to ${plan.days.length - 1} with no gaps, but they use ${dayIndexes.join(', ')}. `
+      + 'The rotation would never reach a day outside that range.');
   }
 
   const library = new Map((context.exercises ?? []).map((e) => [norm(e.name), e]));
@@ -203,6 +210,28 @@ export function validateBlock(plan, context, warnings = []) {
       add(`Volume: ${row.muscle} gets ${row.sets} sets a week at ${rateText}, `
         + `below the minimum of ${minimum}. Short by ${shortBy}.`);
     }
+  }
+
+  // Whole regions a block may not drop, whatever the instructions asked for.
+  if (rules.coverage) {
+    const coverage = plannedGroupCoverage({
+      days, slots, exercises: context.exercises ?? [], rules, perWeekRate,
+    });
+    for (const row of coverage) {
+      const minSets = deload ? round(row.min_weekly_sets * factor) : row.min_weekly_sets;
+      if (row.sets < minSets) {
+        add(`Coverage: ${row.group} gets ${row.sets} direct sets a week at ${rateText}, `
+          + `below the floor of ${minSets} in rules.coverage. A block may not drop a whole region; `
+          + 'if the instructions asked for that, say in the rationale why it is wrong instead.');
+      }
+      if (row.frequency < row.min_weekly_frequency) {
+        add(`Coverage: ${row.group} is trained directly in ${row.frequency} sessions a week at ${rateText}, `
+          + `below the floor of ${row.min_weekly_frequency} in rules.coverage. Put it on more of the days.`);
+      }
+    }
+  } else {
+    warnings.push('The rules have no rules.coverage section, so nothing checked that every major region '
+      + '(legs, hinge, push, pull) is trained. The rationale must show where each one is trained, or say why it is not.');
   }
 
   const tolerance = rules.volume.priority_tolerance;

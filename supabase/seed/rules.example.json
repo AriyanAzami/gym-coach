@@ -51,6 +51,17 @@
     "count_over": "calendar_week_at_observed_rate",
     "priority_tolerance": 0.25
   },
+  "coverage": {
+    "groups": {
+      "lower": {
+        "muscles": [
+          "legs"
+        ],
+        "min_weekly_sets": 6,
+        "min_weekly_frequency": 1
+      }
+    }
+  },
   "priority": [
     "back",
     "chest",
@@ -71,7 +82,10 @@
     "triggers": {
       "stalled_exercises": 3,
       "effort_above": 9,
-      "effort_trend": { "sessions": 3, "lifts_down": 2 }
+      "effort_trend": {
+        "sessions": 3,
+        "lifts_down": 2
+      }
     },
     "backstop_weeks": 12,
     "set_factor": 0.5

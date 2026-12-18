@@ -388,6 +388,46 @@ export function plannedWeeklyVolume({ days, slots, exercises, rules, perWeekRate
   });
 }
 
+/* Per muscle group in rules.coverage: direct weekly sets and how many sessions
+   a week train the group directly, at the same observed rate and with the same
+   cycle scaling as plannedWeeklyVolume. Only primary muscles count, because a
+   region trained only as a secondary muscle has in effect been dropped. */
+export function plannedGroupCoverage({ days, slots, exercises, rules, perWeekRate }) {
+  const groups = rules?.coverage?.groups;
+  const dayCount = (days ?? []).length;
+  if (!groups || dayCount === 0) return [];
+
+  const byId = new Map((exercises ?? []).map((e) => [e.id, e]));
+  const rate = perWeekRate > 0 ? perWeekRate : dayCount;
+  const scale = rate / dayCount;
+  const round = (n) => Math.round(n * 100) / 100;
+
+  return Object.entries(groups).map(([group, spec]) => {
+    const muscles = new Set(spec.muscles ?? []);
+    let perCycle = 0;
+    const daysHit = new Set();
+    for (const slot of slots ?? []) {
+      const exercise = byId.get(slot.exercise_id) ?? slot.exercise ?? null;
+      if (!exercise || !muscles.has(exercise.primary_muscle)) continue;
+      perCycle += Number(slot.sets) || 0;
+      daysHit.add(slot.day_id);
+    }
+    const sets = round(perCycle * scale);
+    const frequency = round(daysHit.size * scale);
+    const minSets = spec.min_weekly_sets ?? 0;
+    const minFrequency = spec.min_weekly_frequency ?? 0;
+    return {
+      group,
+      sets,
+      frequency,
+      min_weekly_sets: minSets,
+      min_weekly_frequency: minFrequency,
+      shortBySets: Math.max(0, round(minSets - sets)),
+      shortByFrequency: Math.max(0, round(minFrequency - frequency)),
+    };
+  });
+}
+
 /* Parses Apple Fitness / Apple Watch workout text (from iOS Live Text OCR, an
    iOS Shortcut, or a quick paste) into the finish-session fields. Handles one
    or two screenshots concatenated in any order. */

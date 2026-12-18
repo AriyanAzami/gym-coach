@@ -145,6 +145,17 @@ export function checkCrossFieldRules(doc) {
     }
   }
 
+  const groups = doc.coverage?.groups;
+  if (Array.isArray(priority) && groups !== null && typeof groups === 'object' && !Array.isArray(groups)) {
+    for (const [group, spec] of Object.entries(groups)) {
+      for (const muscle of Array.isArray(spec?.muscles) ? spec.muscles : []) {
+        if (!priority.includes(muscle)) {
+          errors.push(`/coverage/groups/${group} lists ${muscle}, which is not listed in /priority`);
+        }
+      }
+    }
+  }
+
   return errors;
 }
 

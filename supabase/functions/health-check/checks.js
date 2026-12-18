@@ -56,10 +56,11 @@ function trainingChecks(d) {
   const DELOAD = {
     stalls: ['bad', 'deload_stalls', 'Deload due: too many stalls'],
     effort: ['warn', 'deload_effort', 'Last session felt too hard'],
+    effort_trend: ['warn', 'deload_effort_trend', 'Effort rising while loads fall'],
     backstop: ['warn', 'deload_backstop', 'Long time without a deload'],
   };
   for (const r of deload.reasons) {
-    const [severity, code, title] = DELOAD[r.code];
+    const [severity, code, title] = DELOAD[r.code] ?? ['warn', `deload_${r.code}`, 'Deload trigger'];
     out.push(finding('training', severity, code, title, r.text));
   }
 

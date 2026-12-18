@@ -8,7 +8,7 @@
 
 import { writeFileSync, mkdirSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { plannedWeeklyVolume } from '../app/js/engine.js';
+import { plannedWeeklyVolume, isoWeekStart, addDays } from '../app/js/engine.js';
 import { serviceClient, rows, getJob, setJobStatus, shortError } from './lib/db.mjs';
 import { staleJobs, STALE_AFTER_MINUTES } from './lib/stale.mjs';
 
@@ -60,7 +60,6 @@ export function buildJournalHistory(jobs, currentId) {
 }
 
 const ADHERENCE_WEEKS = 4;
-const DAY_MS = 86400000;
 
 /* Pure: what the active block promises per muscle at the observed training rate,
    against what was actually logged in the last complete weeks. A plan is judged
@@ -77,12 +76,18 @@ export function buildAdherence(data, rules, nowIso) {
     perWeekRate: data.trainingRate?.per_week_4w ?? null,
   });
 
-  // The week that contains `now` is still being trained, so it is left out.
-  const now = nowIso ? Date.parse(nowIso) : null;
-  const weeks = [...new Set(data.weeklyVolume.map((r) => r.week_start))]
-    .filter((w) => now === null || Date.parse(w) + 7 * DAY_MS <= now)
-    .sort()
-    .slice(-ADHERENCE_WEEKS);
+  // The week that contains `now` is still being trained, so it is left out. A
+  // complete week with nothing logged counts as zero: the view has no row for
+  // it, and dropping it would make a missed week look like a normal one.
+  const logged = [...new Set(data.weeklyVolume.map((r) => r.week_start))].sort();
+  let weeks;
+  if (nowIso) {
+    const lastComplete = addDays(isoWeekStart(String(nowIso).slice(0, 10)), -7);
+    weeks = Array.from({ length: ADHERENCE_WEEKS }, (_, i) => addDays(lastComplete, -7 * (ADHERENCE_WEEKS - 1 - i)))
+      .filter((w) => logged.length > 0 && w >= logged[0]);
+  } else {
+    weeks = logged.slice(-ADHERENCE_WEEKS);
+  }
   if (weeks.length === 0) return { weeks_counted: 0, muscles: [] };
 
   const executed = (muscle) => data.weeklyVolume
