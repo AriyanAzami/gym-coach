@@ -126,7 +126,7 @@ function manualCard() {
       <h3>2 · Coaching Manual</h3>
       <span class="small muted">${store.state.manualVersion ? `version ${store.state.manualVersion}` : 'none'}</span>
     </div>
-    <p class="small muted">Prose the coach treats as binding, alongside the rules.</p>
+    <p class="small muted">The coach follows your manual. If your logs suggest a better option, the coach explains why.</p>
     ${rawManual ? `<details style="margin-bottom:10px" open>
       <summary class="small muted">Formatted preview</summary>
       <div style="margin-top:8px;padding:12px;background:var(--bg2);border-radius:var(--radius-sm);border:1px solid var(--line)">

@@ -109,8 +109,8 @@ function modelPickerHtml(defaultModel = 'opus', defaultEffort = 'high') {
 
 export function generateSheet() {
   return `<h2>Generate a block</h2>
-    <p class="small muted">How should the next block be built? Anything you say here
-    is binding on the coach, alongside your manual and rules.</p>
+    <p class="small muted">How should the next block be built? The coach follows your instructions
+    unless your logs point to a better option, and explains why.</p>
     ${modelPickerHtml('opus', 'high')}
     <label>Instructions<textarea id="job-instructions" rows="5"
       placeholder="e.g. four days, more upper back, keep the squat first"></textarea></label>

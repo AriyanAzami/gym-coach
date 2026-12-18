@@ -178,18 +178,19 @@ function liftCard(exerciseId, rangeKey) {
   const rangeSpec = RANGES.find((r) => r.key === rangeKey) ?? RANGES.at(-1);
   const rangeButtons = `<div class="range-tabs">${RANGES.map((r) => `<button class="range-tab${r.key === rangeSpec.key ? ' on' : ''}" data-action="pick-range" data-range="${r.key}">${r.label}</button>`).join('')}</div>`;
 
-  if (rows === undefined) {
-    return `<div class="card">
-      <div class="card-title"><div><div class="eyebrow">2 · Strength</div><h3>Lift Progression</h3></div>${rangeButtons}</div>
-      <label>Exercise<select data-action="pick-lift">${options}</select></label>
-      <p class="muted small">Loading…</p>
-    </div>`;
-  }
+  const header = `<div class="card-title wrap"><div><div class="eyebrow">2 · Strength</div><h3>Lift Progression</h3></div>${rangeButtons}</div>
+    <label>Lift<select data-action="pick-lift">${options}</select></label>`;
+  if (rows === undefined) return `<div class="card">${header}<p class="muted small">Loading…</p></div>`;
 
   const allExposures = exposures(rows);
   const cutoff = rangeSpec.days ? addDays(ymd(new Date()), -rangeSpec.days) : null;
-  const filtered = cutoff ? allExposures.filter((e) => e.date >= cutoff) : allExposures;
-  const shown = filtered.length > 0 ? filtered : allExposures;
+  const shown = cutoff ? allExposures.filter((e) => e.date >= cutoff) : allExposures;
+  if (shown.length === 0) {
+    return `<div class="card">${header}
+      <p class="muted small">No sessions in this range</p>
+      ${cutoff ? '<button class="btn sm" data-action="pick-range" data-range="all">Show all</button>' : ''}
+    </div>`;
+  }
 
   const chart = line(
     shown.map((e) => ({
@@ -200,23 +201,20 @@ function liftCard(exerciseId, rangeKey) {
     { title: picked.name },
   );
 
-  let kpiHtml = '';
-  let historyHtml = '';
-  if (shown.length > 0) {
-    const first = shown[0];
-    const last = shown.at(-1);
-    const best = shown.reduce((a, b) => (Number(b.weight) >= Number(a.weight) ? b : a), shown[0]);
-    const delta = Math.round(((Number(last.weight) || 0) - (Number(first.weight) || 0)) * 10) / 10;
-    const deltaSign = delta > 0 ? `+${delta}` : `${delta}`;
+  const first = shown[0];
+  const last = shown.at(-1);
+  const best = shown.reduce((a, b) => (Number(b.weight) >= Number(a.weight) ? b : a), first);
+  const delta = Math.round(((Number(last.weight) || 0) - (Number(first.weight) || 0)) * 10) / 10;
+  const deltaSign = delta > 0 ? `+${delta}` : `${delta}`;
 
-    kpiHtml = `<div class="meta-bar" style="margin-top:10px">
+  const kpiHtml = `<div class="meta-bar" style="margin-top:10px">
       <span class="meta-chip">Latest: <b>${fmtLoad(last.weight, last.unit, perHand)}</b> (${h(last.reps.join('/'))})</span>
       <span class="meta-chip">Best: <b>${fmtLoad(best.weight, best.unit, perHand)}</b></span>
       ${shown.length > 1 ? `<span class="meta-chip">Change: <b>${deltaSign} ${h(last.unit ?? '')}</b> (${shown.length} sessions)</span>` : ''}
     </div>`;
 
-    const recent = [...shown].reverse().slice(0, 12);
-    historyHtml = `<details style="margin-top:8px"><summary class="small muted">Session history (${shown.length} exposures)</summary>
+  const recent = [...shown].reverse().slice(0, 12);
+  const historyHtml = `<details style="margin-top:8px"><summary class="small muted">Session history (${shown.length} exposures)</summary>
       <table class="vol"><thead><tr><th>#</th><th>Date</th><th class="n">Top Load</th><th class="n">Reps per Set</th></tr></thead>
       <tbody>${recent.map((e, idx) => `<tr>
         <td class="mono muted">${shown.length - idx}</td>
@@ -225,11 +223,9 @@ function liftCard(exerciseId, rangeKey) {
         <td class="n">${h(e.reps.filter((r) => r !== null && r !== undefined).join(' / '))}</td>
       </tr>`).join('')}</tbody></table>
     </details>`;
-  }
 
   return `<div class="card">
-    <div class="card-title"><div><div class="eyebrow">2 · Strength</div><h3>Lift Progression</h3></div>${rangeButtons}</div>
-    <label>Lift<select data-action="pick-lift">${options}</select></label>
+    ${header}
     ${chart}
     ${kpiHtml}
     ${historyHtml}

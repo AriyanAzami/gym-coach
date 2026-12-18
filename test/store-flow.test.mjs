@@ -46,6 +46,10 @@ function handle(st) {
   if (idFilter) {
     return { data: idFilter[1].filter((id) => table.has(id)).map((id) => ({ id })), error: null };
   }
+  if (st.table === 'availability') {
+    if (fake.missingAvailability) return { error: { code: 'PGRST205', message: 'Table missing' } };
+    return { data: [...table.values()].sort((a, b) => a[st.order].localeCompare(b[st.order])), error: null };
+  }
   return st.single ? { data: null, error: null } : { data: [], error: null };
 }
 
@@ -59,7 +63,8 @@ function from(table) {
     delete: () => { st.op = 'delete'; return api; },
     eq: (k, v) => { st.filters.push([k, [v]]); return api; },
     in: (k, vs) => { st.filters.push([k, vs]); return api; },
-    order: () => api, limit: () => api, gte: () => api, ilike: () => api, neq: () => api,
+    order: (key) => { st.order = key; return api; },
+    limit: () => api, gte: () => api, ilike: () => api, neq: () => api,
     maybeSingle: () => { st.single = true; return api; },
     then: (res, rej) => Promise.resolve(fake.gate?.(st)).then(() => handle(st)).then(res, rej),
   };
@@ -85,15 +90,57 @@ beforeEach(() => {
   for (const k of Object.keys(storageData)) delete storageData[k];
   Object.assign(fake, {
     tables: {}, session: { user: { id: 'u-1' }, access_token: 't' },
-    offline: false, rejectInsert: () => false, gate: null, calls: 0,
+    offline: false, missingAvailability: false, rejectInsert: () => false, gate: null, calls: 0,
   });
   Object.assign(state, {
     user: { id: 'u-1' }, online: true, loaded: true, sessions: [], sessionDetail: null,
-    bodyMetrics: [], pendingWrites: 0, failedWrites: 0,
+    bodyMetrics: [], availability: [], pendingWrites: 0, failedWrites: 0,
   });
 });
 
 const setRow = (n) => ({ table: 'sets', action: 'insert', row: { id: `st-${n}`, session_exercise_id: 'sx-1', set_no: n } });
+
+const rest = { id: 'w1', starts_on: '2099-04-01', ends_on: '2099-04-03', sessions_per_week: null, reason: 'Trip' };
+
+test('a missing availability table or rejected request does not break a fresh load', async () => {
+  for (const missing of [true, false]) {
+    fake.missingAvailability = missing;
+    if (!missing) fake.gate = (st) => st.table === 'availability' ? Promise.reject(new Error('timeout')) : null;
+    Object.assign(state, { loaded: false, availability: [rest] });
+    await store.load();
+    assert.equal(state.loaded, true);
+    assert.equal(state.stale, false);
+    assert.deepEqual(state.availability, []);
+  }
+});
+
+test('availability loads by start date, mirrors offline and survives snapshot and replay', async () => {
+  const later = { ...rest, id: 'w2', starts_on: '2099-04-03' };
+  fake.tables.availability = new Map([[later.id, later], [rest.id, rest]]);
+  await store.load();
+  assert.deepEqual(state.availability, [rest, later]);
+
+  state.online = false;
+  const earlier = { ...rest, id: 'w3', starts_on: '2099-03-30', sessions_per_week: 2 };
+  await store.write({ table: 'availability', action: 'insert', row: earlier });
+  await store.write({ table: 'availability', action: 'delete', id: rest.id });
+  assert.deepEqual(state.availability, [earlier, later]);
+  Object.assign(state, { loaded: false, availability: [] });
+  assert.equal(store.showSaved(), true);
+  assert.deepEqual(state.availability, [earlier, later]);
+  state.online = true;
+  await store.load();
+  assert.deepEqual(state.availability, [earlier, later]);
+  await store.flushOutbox();
+  assert.equal(store.pendingWrites(), 0);
+  assert.deepEqual(state.availability, [earlier, later]);
+});
+
+test('a rejected schedule insert is rolled back', async () => {
+  fake.rejectInsert = (table) => table === 'availability';
+  await assert.rejects(store.write({ table: 'availability', action: 'insert', row: rest }));
+  assert.deepEqual(state.availability, []);
+});
 
 test('a set logged while the queue is flushing is not lost', async () => {
   state.online = false;

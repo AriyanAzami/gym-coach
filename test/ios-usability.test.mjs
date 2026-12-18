@@ -14,7 +14,7 @@ test('no input, select or textarea rule sets a font-size under 16px', () => {
   let checked = 0;
   for (const m of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
     const selectors = m[1].split(',').map((s) => s.trim().replace(/^.*\*\//s, '').trim());
-    if (!selectors.some((s) => /(^|[\s>+~])(input|select|textarea)\b/.test(s))) continue;
+    if (!selectors.some((s) => /(^|[\s>+~])(input|select|textarea|\.body-range)\b/.test(s))) continue;
     const fs = m[2].match(/font-size:\s*([\d.]+)(rem|px|em)/);
     if (!fs) continue;
     checked += 1;
@@ -22,6 +22,15 @@ test('no input, select or textarea rule sets a font-size under 16px', () => {
     assert.ok(px >= 16, `${selectors.join(', ')} sets font-size ${fs[0]}`);
   }
   assert.ok(checked >= 1);
+});
+
+test('compact controls keep the 44px tap target', () => {
+  assert.match(css, /--tap:\s*44px/);
+  for (const selector of ['.btn.sm', '.range-tab', '.cal-day', 'summary', '.link', 'label.row']) {
+    const rule = css.split(`${selector} {`)[1]?.split('}')[0];
+    assert.match(rule, /min-height:\s*var\(--tap\)/, selector);
+    if (selector === '.range-tab') assert.match(rule, /min-width:\s*var\(--tap\)/);
+  }
 });
 
 function fakeDom() {

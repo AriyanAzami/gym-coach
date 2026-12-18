@@ -2,7 +2,9 @@
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { state } from '../app/js/store.js';
-import { render, askSheet } from '../app/js/screens-coach.js';
+import { render, askSheet, actions } from '../app/js/screens-coach.js';
+import { ymd } from '../app/js/engine.js';
+import { closeSheet } from '../app/js/ui.js';
 import rulesExample from '../supabase/seed/rules.example.json' with { type: 'json' };
 
 function reset(over = {}) {
@@ -12,6 +14,7 @@ function reset(over = {}) {
     online: true,
     pendingWrites: 0,
     rules: structuredClone(rulesExample),
+    availability: [],
     notes: [
       { id: 'n-1', body: 'more lats next block', consumed_by_job: null, created_at: '2026-11-05T09:00:00Z' },
       { id: 'n-2', body: 'knee twinge on leg press', consumed_by_job: 'job-0', created_at: '2026-10-20T09:00:00Z' },
@@ -26,6 +29,73 @@ function reset(over = {}) {
 }
 
 beforeEach(() => reset());
+
+test('an empty schedule explains the windows and offers to add one', () => {
+  const html = render();
+  assert.match(html, /Schedule/);
+  assert.match(html, /coach plans around these windows/i);
+  assert.match(html, /data-action="add-window"/);
+});
+
+test('the schedule shows current and future windows, with escaped reasons', () => {
+  const today = ymd(new Date());
+  reset({ availability: [
+    { id: 'old', starts_on: '2001-01-01', ends_on: '2001-01-07', sessions_per_week: null, reason: 'Old trip' },
+    { id: 'now', starts_on: today, ends_on: today, sessions_per_week: null, reason: '<script>break</script>' },
+    { id: 'next', starts_on: '2099-03-01', ends_on: '2099-03-14', sessions_per_week: 2, max_session_min: 35, reason: 'Festival' },
+  ] });
+  const html = render();
+  assert.doesNotMatch(html, /Old trip|<script>|≤ null/);
+  assert.match(html, /No training/);
+  assert.match(html, /&lt;script&gt;break&lt;\/script&gt;/);
+  assert.match(html, /2 sessions\/week · ≤ 35 min/);
+  assert.match(html, /Festival/);
+  assert.equal(html.match(/data-action="delete-window"/g)?.length, 2);
+});
+
+test('reversed dates leave an inline error in the add window sheet', async (t) => {
+  const fields = {
+    'window-start': { value: '2099-06-05' },
+    'window-end': { value: '2099-06-01' },
+    'window-error': { textContent: '' },
+  };
+  globalThis.document = { getElementById: (id) => fields[id] };
+  t.after(() => { delete globalThis.document; });
+  await actions['save-window']();
+  assert.match(fields['window-error'].textContent, /end date cannot be before/i);
+});
+
+test('No training ignores prior limits, and deletion requires confirmation offline', async (t) => {
+  reset({ online: false });
+  const nodes = {
+    'sheet-root': { classList: { add() {}, remove() {} } },
+    'sheet-body': { innerHTML: '' },
+    sheet: {},
+    'window-start': { value: '2099-06-05' },
+    'window-end': { value: '2099-06-10' },
+    'window-error': { textContent: '' },
+    'window-rest': { checked: true },
+    'window-sessions': { valueAsNumber: 2 },
+    'window-minutes': { value: '35', valueAsNumber: 35 },
+    'window-reason': { value: ' Festival ' },
+  };
+  globalThis.document = { body: { style: {} }, getElementById: (id) => nodes[id] };
+  t.after(() => { delete globalThis.document; });
+  actions['add-window']();
+  assert.match(nodes['sheet-body'].innerHTML, /data-action="save-window"/);
+  await actions['save-window']();
+  const [saved] = state.availability;
+  assert.equal(saved.sessions_per_week, null);
+  assert.equal(saved.max_session_min, null);
+  assert.equal(saved.reason, 'Festival');
+  for (const confirmed of [false, true]) {
+    const removing = actions['delete-window']({ dataset: { id: saved.id } });
+    assert.match(nodes['sheet-body'].innerHTML, /Delete schedule window/);
+    closeSheet(confirmed);
+    await removing;
+    assert.deepEqual(state.availability, confirmed ? [] : [saved]);
+  }
+});
 
 test('a note box is offered', () => {
   const html = render();

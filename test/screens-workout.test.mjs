@@ -2,7 +2,8 @@
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { state } from '../app/js/store.js';
-import { render, statusFor, finishSheet, setsEditor, hrZonesPayload, SKIPPED_NOTE, prescribedRows, isSkippedRow } from '../app/js/screens-workout.js';
+import { render, statusFor, finishSheet, setsEditor, hrZonesPayload, SKIPPED_NOTE, prescribedRows, isSkippedRow, actions } from '../app/js/screens-workout.js';
+import { closeSheet } from '../app/js/ui.js';
 import { parseAppleWatchText } from '../app/js/engine.js';
 import rulesExample from '../supabase/seed/rules.example.json' with { type: 'json' };
 
@@ -129,6 +130,24 @@ const logged = (positions) => positions.map((p, i) => ({
   session_exercise_id: SESSION_EXERCISES[p].id,
   set_no: 1, weight: 100, unit: 'lb', reps: 8, partial: false, done: true,
 }));
+
+test('Skip counts only this exercise’s sets and Cancel preserves them', async (t) => {
+  const nodes = {
+    'sheet-root': { classList: { add() {}, remove() {} } },
+    'sheet-body': { innerHTML: '' },
+    sheet: {},
+  };
+  globalThis.document = { body: { style: {} }, getElementById: (id) => nodes[id] };
+  t.after(() => { delete globalThis.document; });
+  state.online = false;
+  state.sessionDetail.sets = logged([0, 0, 1]);
+  const skipping = actions['skip-exercise']({ dataset: { id: 'sx-1' } });
+  assert.match(nodes['sheet-body'].innerHTML, /delete 2 logged sets/i);
+  closeSheet(false);
+  await skipping;
+  assert.deepEqual(state.sessionDetail.sets, logged([0, 0, 1]));
+  assert.equal(state.sessionDetail.exercises[0].deviation_note, undefined);
+});
 
 test('every slot logged finishes the session as done', () => {
   const detail = { session: SESSION, exercises: SESSION_EXERCISES, sets: logged([0, 1]) };

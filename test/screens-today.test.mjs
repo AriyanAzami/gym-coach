@@ -44,11 +44,34 @@ function reset(over = {}) {
     sessions: [],
     jobs: [],
     notes: [],
+    availability: [],
     ...over,
   });
 }
 
 beforeEach(() => reset());
+
+test('a one-day rest window shows its escaped reason above the plan without blocking it', () => {
+  const today = ymd(new Date());
+  reset({ availability: [{ starts_on: today, ends_on: today, sessions_per_week: null, reason: '<script>trip</script>' }] });
+  const html = render();
+  assert.match(html, /Rest window until .+: &lt;script&gt;trip&lt;\/script&gt;/);
+  assert.doesNotMatch(html, /<script>/);
+  assert.ok(html.indexOf('Rest window') < html.indexOf('Next up'));
+  assert.match(html, /data-action="start-session"/);
+  state.activeBlock = null;
+  assert.match(render(), /Rest window until/);
+});
+
+test('past, future and limited-training windows do not show a rest banner', () => {
+  const today = ymd(new Date());
+  reset({ availability: [
+    { starts_on: '2001-02-01', ends_on: '2001-02-10', sessions_per_week: null },
+    { starts_on: '2099-02-01', ends_on: '2099-02-10', sessions_per_week: null },
+    { starts_on: today, ends_on: today, sessions_per_week: 2 },
+  ] });
+  assert.doesNotMatch(render(), /Rest window/);
+});
 
 test('the day name and warm-up note are shown', () => {
   const html = render();
@@ -91,8 +114,10 @@ test('the cut order is shown', () => {
   assert.match(render(), /cut 1/i);
 });
 
-test('a start button offers to begin the session', () => {
-  assert.match(render(), /data-action="start-session"/);
+test('the bottom action offers to begin the session', () => {
+  const html = render();
+  assert.match(html, /class="today-actions">\s*<button[^>]*data-action="start-session"/);
+  assert.ok(html.indexOf('today-actions') > html.indexOf('Sets this week'));
 });
 
 test('the weekly volume shortfall is summarised', () => {
@@ -143,7 +168,7 @@ test('a session already logged today offers to resume instead of starting again'
   // made this test fail at night — the exact bug ymd() exists to prevent.
   reset({ sessions: [{ id: 'se-1', date: ymd(new Date()), status: 'planned', kind: 'training', block_id: 'bl-1', day_index: 0 }] });
   const html = render();
-  assert.match(html, /data-action="resume-session"/);
+  assert.match(html, /class="today-actions">\s*<button[^>]*data-action="resume-session"/);
   assert.doesNotMatch(html, /data-action="start-session"/);
 });
 
