@@ -28,7 +28,7 @@ test('the expected tables all exist', () => {
   for (const t of [
     'exercises', 'blocks', 'block_days', 'block_slots', 'sessions',
     'session_exercises', 'sets', 'body_metrics', 'decisions', 'coach_notes',
-    'documents', 'ai_jobs',
+    'documents', 'ai_jobs', 'availability',
   ]) {
     assert.ok(tableNames.includes(t), `missing table ${t}`);
   }
