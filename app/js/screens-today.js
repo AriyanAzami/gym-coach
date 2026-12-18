@@ -33,6 +33,14 @@ export function unfinishedSession(sessions, today) {
     .sort((a, b) => String(b.date).localeCompare(String(a.date)))[0] ?? null;
 }
 
+function restBanner() {
+  const today = ymd(new Date());
+  const rest = store.state.availability.find((w) =>
+    w.sessions_per_week === null && w.starts_on <= today && today <= w.ends_on);
+  if (!rest) return '';
+  return `<div class="banner">Rest window until ${h(fmtDate(rest.ends_on))}${rest.reason ? `: ${h(rest.reason)}` : ''}</div>`;
+}
+
 function unfinishedBanner() {
   const s = unfinishedSession(store.state.sessions, ymd(new Date()));
   if (!s) return '';
@@ -84,7 +92,7 @@ function empty(title, body, tab, cta) {
   </div>`;
 }
 
-function planCard(plan, session) {
+function planCard(plan) {
   const flags = plan.flags.length === 0 ? '' : `<div class="banner warn">${plan.flags
     .map((f) => `<div><b>${h(f.exercise)}</b> — ${cleanText(f.flag)}</div>`).join('')}</div>`;
 
@@ -109,10 +117,6 @@ function planCard(plan, session) {
     </div>`;
   }).join('');
 
-  const button = session
-    ? `<button class="btn primary big full" data-action="resume-session" data-id="${h(session.id)}">Resume logging</button>`
-    : '<button class="btn primary big full" data-action="start-session">Start this session</button>';
-
   return `${flags}
     <div class="card">
       <div class="card-title">
@@ -121,8 +125,14 @@ function planCard(plan, session) {
       </div>
       ${plan.warmupNote ? `<p class="small muted"><b>Warm-up:</b> ${cleanText(plan.warmupNote)}</p>` : ''}
       ${rows}
-    </div>
-    ${button}`;
+    </div>`;
+}
+
+function sessionAction(session) {
+  const button = session
+    ? `<button class="btn primary big full" data-action="resume-session" data-id="${h(session.id)}">Resume logging</button>`
+    : '<button class="btn primary big full" data-action="start-session">Start this session</button>';
+  return `<div class="today-actions">${button}</div>`;
 }
 
 function volumeCard() {
@@ -191,7 +201,7 @@ export function render() {
   const head = `<div class="topbar">
     <div><div class="eyebrow">${greeting}</div><h1>Today</h1></div>
     <div class="small muted">${new Date().toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })}</div>
-  </div>`;
+  </div>${restBanner()}`;
 
   if (!store.state.rules) {
     return head + empty(
@@ -235,7 +245,8 @@ export function render() {
   }
 
   const warning = plan.reason ? `<div class="banner bad">${h(plan.reason)}</div>` : '';
-  return head + deloadBanner() + unfinishedBanner() + warning + planCard(plan, todaysSession()) + statsCard() + volumeCard();
+  return head + deloadBanner() + unfinishedBanner() + warning + planCard(plan)
+    + statsCard() + volumeCard() + sessionAction(todaysSession());
 }
 
 /* Starting a session freezes the plan the owner just read: one

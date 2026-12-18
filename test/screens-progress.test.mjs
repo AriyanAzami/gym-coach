@@ -2,7 +2,7 @@
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { state } from '../app/js/store.js';
-import { render, weightPoints } from '../app/js/screens-progress.js';
+import { render, weightPoints, actions } from '../app/js/screens-progress.js';
 import rulesExample from '../supabase/seed/rules.example.json' with { type: 'json' };
 import { isoWeekStart, ymd, addDays } from '../app/js/engine.js';
 
@@ -72,6 +72,17 @@ test('one point per session, not one per set', () => {
   const figure = html.match(/<figure class="chart-fig">[\s\S]*?<\/figure>/)[0];
   assert.match(figure, /Bench press/, 'the first figure should be the lift chart');
   assert.equal([...figure.matchAll(/class="dot"/g)].length, 3, 'two sets on one day are one exposure');
+});
+
+test('an empty lift range only shows older sessions after Show all', () => {
+  const old = { ...HISTORY[0], date: addDays(ymd(new Date()), -90) };
+  reset({ liftHistory: { 'ex-1': [old] } });
+  const html = render({ exerciseId: 'ex-1', range: '8w' });
+  assert.match(html, /No sessions in this range/);
+  assert.match(html, /data-action="pick-range" data-range="all">Show all/);
+  assert.doesNotMatch(html, /175 lb|Session history/);
+  actions['pick-range']({ dataset: { range: 'all' } });
+  assert.match(render(), /175 lb/);
 });
 
 test('weekly volume is drawn as bars against the minimum', () => {

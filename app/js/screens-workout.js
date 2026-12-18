@@ -3,7 +3,7 @@
    numbers per set. */
 
 import * as store from './store.js';
-import { h, fmtLoad, fmtRest, toast, sheet, closeSheet, timer, wakeLock, unlockAudio, el, q, shrinkImage, singleFlight } from './ui.js';
+import { h, fmtLoad, fmtRest, toast, sheet, closeSheet, confirm, timer, wakeLock, unlockAudio, el, q, shrinkImage, singleFlight } from './ui.js';
 import { nav } from './nav.js';
 import { sessionComplete, ymd, parseAppleWatchText, nextDayIndex, restForSlot } from './engine.js';
 
@@ -503,7 +503,11 @@ export const actions = {
   'skip-exercise': async (node) => {
     const x = store.state.sessionDetail.exercises.find((e) => e.id === node.dataset.id);
     if (!x) return;
-    for (const set of setsOf(store.state.sessionDetail, x.id)) {
+    const sets = setsOf(store.state.sessionDetail, x.id);
+    if (sets.length && !await confirm(`Skip ${nameOf(x.exercise_id)}?`,
+      `This will delete ${sets.length} logged set${sets.length === 1 ? '' : 's'}. Undo skip won’t restore them.`,
+      'Delete and skip', true)) return;
+    for (const set of sets) {
       await store.write({ table: 'sets', action: 'delete', id: set.id });
     }
     await store.write({ table: 'session_exercises', action: 'update', id: x.id, row: { deviation_note: SKIPPED_NOTE } });

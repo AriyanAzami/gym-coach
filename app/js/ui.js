@@ -438,6 +438,18 @@ export function guarded(fn, node, event, report = (msg) => toast(msg, 'bad')) {
 
 export function wireChrome(actions) {
   setTheme(getTheme());
+  // The iOS keyboard shrinks the visual viewport without changing dvh.
+  const viewport = globalThis.visualViewport;
+  if (viewport) {
+    const root = el('sheet-root');
+    const fitSheet = () => {
+      root.style.top = `${viewport.offsetTop}px`;
+      root.style.height = `${viewport.height}px`;
+    };
+    viewport.addEventListener('resize', fitSheet);
+    viewport.addEventListener('scroll', fitSheet);
+    fitSheet();
+  }
   document.addEventListener('click', (event) => {
     const sheetBtn = event.target.closest('[data-sheet]');
     if (sheetBtn) {
