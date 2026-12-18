@@ -71,3 +71,33 @@ test('day indexes must run 0, 1, 2 with no gaps, or the rotation skips a day', (
   const failures = validateBlock(p, ctx(rules({ coverage })));
   assert.ok(failures.some((f) => /day_index/.test(f) && /0 to 1/.test(f)), failures.join('\n'));
 });
+
+test('the validator judges at the planning rate when the context gives one', () => {
+  const c = ctx(rules({ coverage }));
+  c.planning_rate = { observed: 1, cap: null, rate: 1 };
+  const failures = validateBlock(fullBody(), c);
+  // legs: 8 sets per 2-day cycle at 1 a week = 4, below the floor of 6
+  assert.ok(failures.some((f) => /Coverage: lower gets 4 direct sets/.test(f)), failures.join('\n'));
+});
+
+test('a frequency floor above the attainable rate is capped at the rate instead of failing forever', () => {
+  const r = rules({ coverage: { groups: { lower: { muscles: ['legs'], min_weekly_sets: 0, min_weekly_frequency: 2 } } } });
+  const c = ctx(r);
+  c.planning_rate = { observed: 1, cap: null, rate: 1 };
+  assert.deepEqual(validateBlock(fullBody(), c), []);
+});
+
+test('a deload copy is not held to the frequency floor', () => {
+  const r = rules({ coverage: { groups: { lower: { muscles: ['legs'], min_weekly_sets: 0, min_weekly_frequency: 2 } } } });
+  const p = plan([
+    { day_index: 0, name: 'Upper', slots: [slot(0, 'Row')] },
+    { day_index: 1, name: 'Lower', slots: [slot(0, 'Leg press')] },
+  ]);
+  p.deload = true;
+  assert.deepEqual(validateBlock(p, ctx(r)), []);
+});
+
+test('the coverage failure does not invite arguing it away in the rationale', () => {
+  const failures = validateBlock(upperOnly(), ctx(rules({ coverage })));
+  assert.ok(!failures.some((f) => /rationale/.test(f)), failures.join('\n'));
+});

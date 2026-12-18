@@ -9,7 +9,7 @@
 import { writeFileSync, mkdirSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import {
-  plannedWeeklyVolume, plannedGroupCoverage, bodyStatus, isoWeekStart, addDays,
+  plannedWeeklyVolume, plannedGroupCoverage, bodyStatus, planningRate, isoWeekStart, addDays,
 } from '../app/js/engine.js';
 import { serviceClient, rows, getJob, setJobStatus, shortError } from './lib/db.mjs';
 import { staleJobs, STALE_AFTER_MINUTES } from './lib/stale.mjs';
@@ -90,7 +90,12 @@ export function buildAdherence(data, rules, nowIso) {
   } else {
     weeks = logged.slice(-ADHERENCE_WEEKS);
   }
-  if (weeks.length === 0) return { weeks_counted: 0, muscles: [] };
+  // A week spent entirely inside a no-training window was a planned break.
+  const resting = (day) => (data.availability ?? []).some((a) => a.sessions_per_week === null
+    && a.starts_on <= day && day <= a.ends_on);
+  const onBreak = weeks.filter((w) => Array.from({ length: 7 }, (_, i) => addDays(w, i)).every(resting));
+  weeks = weeks.filter((w) => !onBreak.includes(w));
+  if (weeks.length === 0) return { weeks_counted: 0, weeks_on_break: onBreak.length, muscles: [] };
 
   const executed = (muscle) => data.weeklyVolume
     .filter((r) => r.muscle === muscle && weeks.includes(r.week_start))
@@ -99,6 +104,7 @@ export function buildAdherence(data, rules, nowIso) {
 
   return {
     weeks_counted: weeks.length,
+    weeks_on_break: onBreak.length,
     muscles: planned
       .filter((p) => rules.priority.includes(p.muscle))
       .map((p) => {
@@ -238,6 +244,9 @@ export function buildContext(data, job) {
       starts_on: a.starts_on, ends_on: a.ends_on, sessions_per_week: a.sessions_per_week,
       max_session_min: a.max_session_min, reason: a.reason,
     })),
+    planning_rate: planningRate({
+      sessions: data.sessions, availability: data.availability, today: job.created_at ? String(job.created_at).slice(0, 10) : null,
+    }),
     current_block_coverage: plannedGroupCoverage({
       days: activeDays,
       slots: data.slots.filter((sl) => activeDayIds.has(sl.day_id)),
@@ -263,6 +272,8 @@ export function buildContext(data, job) {
 }
 
 async function fetchAll(client, job) {
+  // The service key bypasses row-level security, so every query names the owner.
+  const uid = job.user_id;
   const journal = parseJobInstructions(job.instructions).mode === 'journal';
   const since = new Date();
   since.setDate(since.getDate() - WEEKS_OF_HISTORY * 7);
@@ -271,24 +282,24 @@ async function fetchAll(client, job) {
 
   const [documents, exercises, sessions, liftState, weeklyVolume, trainingRate,
     bodyTrend, blocks, decisions, notes, bodyMetrics, availability] = await Promise.all([
-    client.from('documents').select('*').then(rows),
-    client.from('exercises').select('*').order('name').then(rows),
-    client.from('sessions').select('*').gte('date', sinceYmd).order('date').then(rows),
-    client.from('lift_state').select('*').then(rows),
-    client.from('weekly_muscle_volume').select('*').gte('week_start', sinceYmd).then(rows),
-    client.from('training_rate').select('*').maybeSingle().then((r) => (r.error ? null : r.data)),
-    client.from('body_trend').select('*').gte('week_start', sinceYmd).then(rows),
-    client.from('blocks').select('*').neq('status', 'archived').then(rows),
-    client.from('decisions').select('*').order('date', { ascending: false }).limit(25).then(rows),
-    client.from('coach_notes').select('*').is('consumed_by_job', null).then(rows),
-    client.from('body_metrics').select('*').gte('date', sinceYmd).order('date').then(rows),
+    client.from('documents').select('*').eq('user_id', uid).then(rows),
+    client.from('exercises').select('*').eq('user_id', uid).order('name').then(rows),
+    client.from('sessions').select('*').eq('user_id', uid).gte('date', sinceYmd).order('date').then(rows),
+    client.from('lift_state').select('*').eq('user_id', uid).then(rows),
+    client.from('weekly_muscle_volume').select('*').eq('user_id', uid).gte('week_start', sinceYmd).then(rows),
+    client.from('training_rate').select('*').eq('user_id', uid).maybeSingle().then((r) => (r.error ? null : r.data)),
+    client.from('body_trend').select('*').eq('user_id', uid).gte('week_start', sinceYmd).then(rows),
+    client.from('blocks').select('*').eq('user_id', uid).neq('status', 'archived').then(rows),
+    client.from('decisions').select('*').eq('user_id', uid).order('date', { ascending: false }).limit(25).then(rows),
+    client.from('coach_notes').select('*').eq('user_id', uid).is('consumed_by_job', null).then(rows),
+    client.from('body_metrics').select('*').eq('user_id', uid).gte('date', sinceYmd).order('date').then(rows),
     // Optional until its migration is applied: a missing table reads as no windows.
-    client.from('availability').select('*').gte('ends_on', sinceYmd).order('starts_on')
+    client.from('availability').select('*').eq('user_id', uid).gte('ends_on', sinceYmd).order('starts_on')
       .then((r) => (r.error ? [] : r.data ?? [])),
   ]);
 
   // The most recent archived block, for comparison, on top of the live ones.
-  const archived = await client.from('blocks').select('*').eq('status', 'archived')
+  const archived = await client.from('blocks').select('*').eq('user_id', uid).eq('status', 'archived')
     .order('created_at', { ascending: false }).limit(1).then(rows);
   const allBlocks = [...blocks, ...archived];
 
@@ -310,7 +321,7 @@ async function fetchAll(client, job) {
     : [];
 
   const journalJobs = journal
-    ? await client.from('ai_jobs').select('id,status,instructions,output_md,created_at')
+    ? await client.from('ai_jobs').select('id,status,instructions,output_md,created_at').eq('user_id', uid)
       .eq('kind', 'ask').ilike('instructions', '%mode=journal%').eq('status', 'done')
       .order('created_at', { ascending: false }).limit(HISTORY_TURNS + 1).then(rows)
     : [];

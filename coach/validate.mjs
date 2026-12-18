@@ -175,7 +175,15 @@ export function validateBlock(plan, context, warnings = []) {
   }
 
   // 8 and 9. Volume at the observed rate, and priority order.
-  const perWeekRate = context.training_rate?.per_week_4w ?? null;
+  // planning_rate leaves planned breaks out and applies upcoming session caps;
+  // older contexts only carry the trailing rate.
+  const planned = context.planning_rate?.rate;
+  const perWeekRate = typeof planned === 'number' && planned > 0
+    ? planned
+    : context.training_rate?.per_week_4w ?? null;
+  const rateSource = typeof planned === 'number' && planned > 0
+    ? 'the planning rate: trailing 4 weeks without planned breaks, capped by upcoming availability'
+    : 'your trailing 4-week rate';
   const days = plan.days.map((d) => ({ id: `d${d.day_index}`, day_index: d.day_index }));
   const slots = plan.days.flatMap((d) => (d.slots ?? []).map((s) => {
     const known = library.get(norm(s.exercise));
@@ -194,7 +202,7 @@ export function validateBlock(plan, context, warnings = []) {
   });
 
   const rateText = perWeekRate > 0
-    ? `${perWeekRate} sessions a week (your trailing 4-week rate)`
+    ? `${perWeekRate} sessions a week (${rateSource})`
     : `${days.length} sessions a week (no logged rate yet, so one full cycle is assumed)`;
 
   const deload = plan.deload === true;
@@ -221,12 +229,15 @@ export function validateBlock(plan, context, warnings = []) {
       const minSets = deload ? round(row.min_weekly_sets * factor) : row.min_weekly_sets;
       if (row.sets < minSets) {
         add(`Coverage: ${row.group} gets ${row.sets} direct sets a week at ${rateText}, `
-          + `below the floor of ${minSets} in rules.coverage. A block may not drop a whole region; `
-          + 'if the instructions asked for that, say in the rationale why it is wrong instead.');
+          + `below the floor of ${minSets} in rules.coverage. A block may not drop a whole region: `
+          + 'add direct sets for it, if necessary by taking sets from another group.');
       }
-      if (row.frequency < row.min_weekly_frequency) {
+      // A region cannot be trained more often than the owner trains at all, and
+      // a deload copies the days it is given, so neither is held to more.
+      const floor = perWeekRate > 0 ? Math.min(row.min_weekly_frequency, perWeekRate) : row.min_weekly_frequency;
+      if (!deload && row.frequency < floor) {
         add(`Coverage: ${row.group} is trained directly in ${row.frequency} sessions a week at ${rateText}, `
-          + `below the floor of ${row.min_weekly_frequency} in rules.coverage. Put it on more of the days.`);
+          + `below the floor of ${round(floor)} in rules.coverage. Put it on more of the days.`);
       }
     }
   } else {

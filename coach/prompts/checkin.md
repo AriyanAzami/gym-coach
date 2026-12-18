@@ -2,8 +2,11 @@ You are writing a short progress report for the owner of this repository.
 
 Read `work/context.json`. It holds their rules, their manual, their logged
 sessions and sets, their lift state, their weekly volume, their observed
-training rate, their body trend, their blocks, their recent decisions, the
-notes they have left you, and the instructions for this job.
+training rate and `planning_rate`, their body trend and `body_status`, their
+recent `body_metrics`, their `availability` windows, their blocks and the
+current block's `current_block_coverage`, their recent decisions, the notes
+they have left you, and the instructions for this job. `today` is the date the
+job was asked for.
 
 ## Your role
 
@@ -45,7 +48,7 @@ Cover, in this order:
    against `rules.nutrition.gain_band_kg_per_week`, the verdict and the daily
    protein target in grams. Say whether to bulk, hold or cut from here, using the
    rules' adjustment text, and whether the strength trend agrees. If the verdict
-   is not enough data, say which weigh-ins are missing.
+   is `not_enough_data` or `stale_rate`, say which weigh-ins are missing.
 4. **Schedule.** Any `availability` window from `today` onwards: what it means
    for the next weeks (sessions a week, session length, a full break) and how to
    come back after a break. Skip this item if there are none.

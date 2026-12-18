@@ -65,7 +65,10 @@ exactly what you changed.
   plan), `decisions` (an array of `{ "title": "...", "body": "..." }`) and
   `"availability"` (an array of `{ "starts_on": "YYYY-MM-DD", "ends_on":
   "YYYY-MM-DD", "sessions_per_week": null or a number, "max_session_min": null or
-  a whole number, "reason": "..." }`). Record a window when the owner says they
+  a whole number, "reason": "..." }`). `sessions_per_week` must be given:
+  `null` (or 0) for no training at all, otherwise 0.5 to 14; `max_session_min` is
+  1 to 300 or null; dates must be real calendar dates. Windows that break these
+  are dropped and the owner is told. Record a window when the owner says they
   cannot train, or can train less, over dates you can pin down ("exams 1 to 20
   December"). If the dates are vague, ask for them in the reply instead of
   guessing. A field note is used up by the next plan; an availability window is

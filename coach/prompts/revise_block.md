@@ -47,9 +47,13 @@ Binding, never to be overridden, and enforced by the validator:
 - `rules.session.max_exercises` per day and the rest bounds in `rules.session.rest_s`.
 - Every exercise needs one movement tag starting with `pattern:`.
 
+The validator also fails a revision below any weekly minimum in
+`rules.volume.min_weekly_sets`, and on priority order unless
+`rules.volume.priority_enforcement` is `warn`. Argue against them in the
+rationale if the evidence says so, but the revision must still pass them.
+
 Everything else is a preference or a tunable you may challenge with a number:
-`rules.priority`, the volume tolerance and minimums, the `manual` prose about
-programme style, past `decisions`, and the instructions themselves. If the
+the `manual` prose about programme style, past `decisions`, and the instructions themselves. If the
 validator prints `note` lines the plan is still accepted, but the rationale must
 answer each one. Two different exercises with the same primary muscle and the
 same `pattern:` tag are redundant unless each carries a `justification` on its
@@ -61,7 +65,11 @@ Write `work/output.json`: the whole revised block, matching
 `coach/schema/block.schema.json`. It replaces the draft, so it must be complete,
 not a diff.
 
-- Plan for the sessions per week in `training_rate`.
+- Plan for the sessions per week in `planning_rate.rate` (the trailing rate with
+  planned breaks left out, capped by upcoming `availability`; it is what the
+  validator uses). If it is null, use `training_rate`.
+- If the same validator problem comes back twice, change the plan, not the
+  rationale.
 - The revision must still satisfy every hard limit above and the validator.
 
 ## The rationale

@@ -178,3 +178,23 @@ test('a context built before the availability table exists still works', () => {
   assert.deepEqual(ctx.availability, []);
   assert.deepEqual(ctx.body_metrics, []);
 });
+
+test('every top-level query the coach runs with the service key is scoped to the job owner', () => {
+  const src = readFileSync('coach/context.mjs', 'utf8');
+  const body = src.slice(src.indexOf('async function fetchAll'), src.indexOf('async function sweepStale'));
+  const children = ['block_days', 'block_slots', 'session_exercises', 'sets'];
+  const calls = [...body.matchAll(/from\('(\w+)'\)([^;]*?)\.then/gs)];
+  assert.ok(calls.length >= 12, `only ${calls.length} queries found`);
+  for (const [, table, chain] of calls) {
+    if (children.includes(table)) continue;
+    assert.match(chain, /\.eq\('user_id', uid\)/, `${table} is not scoped to the job owner`);
+  }
+});
+
+test('the context carries the planning rate the validator judges at', () => {
+  const sessions = ['2026-11-03', '2026-11-10', '2026-11-17', '2026-11-24']
+    .map((date, i) => ({ id: `p-${i}`, date, kind: 'training', status: 'done' }));
+  const ctx = buildContext(rows({ sessions }), job({ created_at: '2026-11-30T10:00:00Z' }));
+  assert.equal(ctx.planning_rate.observed, 1);
+  assert.equal(ctx.planning_rate.rate, 1);
+});

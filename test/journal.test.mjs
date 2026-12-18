@@ -205,3 +205,17 @@ test('a journal turn can record an availability window, and malformed windows ar
     { starts_on: '2026-12-21', ends_on: '2027-01-04', sessions_per_week: 2, max_session_min: 45, reason: 'holidays' },
   ]);
 });
+
+test('availability writes need an explicit session count, real calendar dates, and treat zero as a full break', () => {
+  const out = journalWrites({
+    availability: [
+      { starts_on: '2026-12-01', ends_on: '2026-12-05', reason: 'no count given' },
+      { starts_on: '2026-02-30', ends_on: '2026-03-02', sessions_per_week: null, reason: 'no such day' },
+      { starts_on: '2026-12-01', ends_on: '2026-12-05', sessions_per_week: 0, reason: 'zero' },
+    ],
+  }, writeCtx(true));
+  assert.deepEqual(out.availability, [
+    { starts_on: '2026-12-01', ends_on: '2026-12-05', sessions_per_week: null, max_session_min: null, reason: 'zero' },
+  ]);
+  assert.equal(out.dropped, 2);
+});

@@ -52,7 +52,7 @@ test('no active block means no adherence', () => {
 });
 
 test('no logged weeks reports zero weeks rather than inventing numbers', () => {
-  assert.deepEqual(buildAdherence(data({ weeklyVolume: [] }), rules, null), { weeks_counted: 0, muscles: [] });
+  assert.deepEqual(buildAdherence(data({ weeklyVolume: [] }), rules, null), { weeks_counted: 0, weeks_on_break: 0, muscles: [] });
 });
 
 test('only plan jobs use up the owner notes', () => {
@@ -78,4 +78,17 @@ test('weeks before the first logged week are not counted as missed', () => {
   const weeklyVolume = [{ week_start: '2026-11-23', muscle: 'back', total_sets: '4.00' }];
   const a = buildAdherence(data({ weeklyVolume }), rules, '2026-11-30T00:00:00Z');
   assert.equal(a.weeks_counted, 1);
+});
+
+test('a complete week inside a no-training window is left out, not counted as zero', () => {
+  const weeklyVolume = [
+    { week_start: '2026-11-02', muscle: 'back', total_sets: '4.00' },
+    { week_start: '2026-11-09', muscle: 'back', total_sets: '4.00' },
+    { week_start: '2026-11-23', muscle: 'back', total_sets: '4.00' },
+  ];
+  const availability = [{ starts_on: '2026-11-16', ends_on: '2026-11-22', sessions_per_week: null }];
+  const a = buildAdherence(data({ weeklyVolume, availability }), rules, '2026-11-30T00:00:00Z');
+  assert.equal(a.weeks_counted, 3);
+  assert.equal(a.weeks_on_break, 1);
+  assert.equal(a.muscles.find((m) => m.muscle === 'back').executed_weekly_sets, 4);
 });

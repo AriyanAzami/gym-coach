@@ -428,6 +428,36 @@ export function plannedGroupCoverage({ days, slots, exercises, rules, perWeekRat
   });
 }
 
+/* The sessions a week a new plan should be judged at. Observed over the same
+   four weeks as the training_rate view, but days inside a no-training window
+   are taken out of the denominator, so a planned break does not read as low
+   attendance. An availability window that starts within the next four weeks
+   with a session cap lowers the rate further. With under a week of trainable
+   days there is nothing to observe, and the rate is null. */
+export function planningRate({ sessions, availability, today }) {
+  if (!today) return null;
+  const windows = availability ?? [];
+  const resting = (date) => windows.some((w) => w.sessions_per_week === null
+    && w.starts_on <= date && date <= w.ends_on);
+
+  const from = addDays(today, -28);
+  const trainable = [];
+  for (let d = from; d < today; d = addDays(d, 1)) if (!resting(d)) trainable.push(d);
+  const trainableSet = new Set(trainable);
+  const count = (sessions ?? []).filter((s) => s.kind === 'training'
+    && (s.status === 'done' || s.status === 'partial') && trainableSet.has(s.date)).length;
+  const observed = trainable.length >= 7 ? Math.round((count / (trainable.length / 7)) * 100) / 100 : null;
+
+  const horizon = addDays(today, 28);
+  const caps = windows
+    .filter((w) => typeof w.sessions_per_week === 'number' && w.ends_on >= today && w.starts_on < horizon)
+    .map((w) => w.sessions_per_week);
+  const cap = caps.length > 0 ? Math.min(...caps) : null;
+
+  const rate = observed === null ? cap : cap === null ? observed : Math.min(observed, cap);
+  return { observed, cap, rate };
+}
+
 /* Where body weight stands against the nutrition rules: the latest weekly
    average, the latest three-week rate, which side of the gain band it falls on,
    and the daily protein target at the current weight. body_trend is in kg. */
@@ -444,8 +474,11 @@ export function bodyStatus({ bodyTrend, rules }) {
   const band = rules?.nutrition?.gain_band_kg_per_week ?? null;
   const perKg = rules?.nutrition?.protein_g_per_kg ?? null;
 
-  let verdict = 'not_enough_data';
-  if (rate !== null && Array.isArray(band)) {
+  // body_trend only has a rate when a week three weeks earlier was logged, so
+  // an older rate must not be read as describing this week's weight.
+  const fresh = rated !== null && String(rated.week_start) >= addDays(String(latest.week_start), -7);
+  let verdict = rated !== null && !fresh ? 'stale_rate' : 'not_enough_data';
+  if (fresh && Array.isArray(band)) {
     if (rate < band[0]) verdict = 'below_band';
     else if (rate > band[1]) verdict = 'above_band';
     else verdict = 'in_band';

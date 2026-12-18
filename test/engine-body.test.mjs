@@ -35,3 +35,14 @@ test('without a rate there is a weight but no verdict', () => {
   const s = bodyStatus({ bodyTrend: [week('2026-01-26', 70, null)], rules });
   assert.equal(s.verdict, 'not_enough_data');
 });
+
+test('a rate from before the latest two weeks is too old to give a verdict', () => {
+  const s = bodyStatus({ bodyTrend: [week('2026-01-05', 70, 0.3), week('2026-02-02', 72, null)], rules });
+  assert.equal(s.verdict, 'stale_rate');
+  assert.equal(s.latest_kg, 72);
+});
+
+test('a rate from the week before the latest still counts', () => {
+  const s = bodyStatus({ bodyTrend: [week('2026-01-26', 70, 0.2), week('2026-02-02', 70.2, null)], rules });
+  assert.equal(s.verdict, 'in_band');
+});
