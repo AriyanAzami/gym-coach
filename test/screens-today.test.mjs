@@ -286,3 +286,13 @@ test('the weigh-in sheet offers reading Apple Health screenshots', async () => {
   assert.match(html, /data-action="read-weight-shots"/);
   assert.match(html, /id="bw-status"/);
 });
+
+test('overlapping rest windows show the one that ends last', () => {
+  const today = ymd(new Date());
+  const plus = (n) => { const d = new Date(`${today}T00:00:00Z`); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+  reset({ availability: [
+    { starts_on: today, ends_on: plus(2), sessions_per_week: null, reason: 'short' },
+    { starts_on: today, ends_on: plus(20), sessions_per_week: null, reason: 'long' },
+  ] });
+  assert.match(render(), /Rest window until .+: long/);
+});

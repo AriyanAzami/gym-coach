@@ -36,8 +36,9 @@ export function unfinishedSession(sessions, today) {
 
 function restBanner() {
   const today = ymd(new Date());
-  const rest = store.state.availability.find((w) =>
-    w.sessions_per_week === null && w.starts_on <= today && today <= w.ends_on);
+  const rest = store.state.availability
+    .filter((w) => w.sessions_per_week === null && w.starts_on <= today && today <= w.ends_on)
+    .sort((a, b) => (a.ends_on < b.ends_on ? 1 : -1))[0];
   if (!rest) return '';
   return `<div class="banner">Rest window until ${h(fmtDate(rest.ends_on))}${rest.reason ? `: ${h(rest.reason)}` : ''}</div>`;
 }

@@ -1,6 +1,7 @@
 /* All content below is fabricated. */
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { state } from '../app/js/store.js';
 import { render, askSheet, actions } from '../app/js/screens-coach.js';
 import { ymd } from '../app/js/engine.js';
@@ -185,4 +186,10 @@ test('a hostile note cannot inject markup', () => {
 test('a hostile job output cannot inject markup through the markdown renderer', () => {
   reset({ jobs: [{ id: 'job-9', kind: 'ask', status: 'done', output_md: '<script>alert(1)</script>', created_at: '2026-11-05T09:00:00Z' }] });
   assert.doesNotMatch(render(), /<script>alert/);
+});
+
+test('the schedule form holds the same bounds as the availability table', () => {
+  const src = readFileSync('app/js/screens-coach.js', 'utf8');
+  assert.match(src, /id="window-sessions"[^>]*max="14"/);
+  assert.match(src, /id="window-minutes"[^>]*max="300"/);
 });

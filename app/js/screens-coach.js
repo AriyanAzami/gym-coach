@@ -119,8 +119,8 @@ function windowSheet() {
     <label class="row"><input type="checkbox" id="window-rest" data-action="toggle-window-rest">No training</label>
     <div id="window-limits">
       <div class="grid2">
-        <label>Sessions/week<input type="number" id="window-sessions" inputmode="decimal" step="any" min="0"></label>
-        <label>Max minutes (optional)<input type="number" id="window-minutes" inputmode="numeric" min="1"></label>
+        <label>Sessions/week<input type="number" id="window-sessions" inputmode="decimal" step="any" min="0" max="14"></label>
+        <label>Max minutes (optional)<input type="number" id="window-minutes" inputmode="numeric" min="1" max="300"></label>
       </div>
     </div>
     <label>Reason<input type="text" id="window-reason" placeholder="e.g. travel"></label>
@@ -142,12 +142,12 @@ async function saveWindow() {
   const rest = el('window-rest').checked;
   const sessions = rest ? null : el('window-sessions').valueAsNumber;
   const minutesField = el('window-minutes');
-  if (!rest && (!Number.isFinite(sessions) || sessions <= 0)) {
-    error.textContent = 'Enter sessions per week or choose No training.';
+  if (!rest && (!Number.isFinite(sessions) || sessions <= 0 || sessions > 14)) {
+    error.textContent = 'Enter 0.5 to 14 sessions per week, or choose No training.';
     return;
   }
   if (!rest && !minutesField.validity.valid) {
-    error.textContent = 'Enter a positive whole number of minutes or leave it blank.';
+    error.textContent = 'Enter 1 to 300 whole minutes or leave it blank.';
     return;
   }
   error.textContent = '';
