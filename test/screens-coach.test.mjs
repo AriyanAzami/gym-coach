@@ -116,6 +116,18 @@ test('a note already used by a job is not shown as waiting', () => {
   assert.doesNotMatch(html.slice(idx, idx + 200), /waiting/i);
 });
 
+test('Journal is a segment inside Coach', () => {
+  const html = render();
+  assert.match(html, /data-action="coach-segment" data-segment="coach"[^>]*aria-pressed="true"/);
+  assert.match(html, /data-action="coach-segment" data-segment="journal"/);
+  assert.doesNotMatch(html, /id="journal-input"/);
+  const journal = render({ segment: 'journal' });
+  assert.match(journal, /id="journal-input"/);
+  assert.match(journal, /data-action="journal-send"/);
+  assert.doesNotMatch(journal, /<h1>Journal<\/h1>/);
+  assert.match(journal, /data-action="open-gear"/);
+});
+
 test('check-in and ask are both offered', () => {
   const html = render();
   assert.match(html, /data-action="checkin"/);

@@ -32,7 +32,11 @@ const actions = {
       node.disabled = false;
     }
   },
-  'go-tab': (node) => nav.go(node.dataset.tab),
+  'go-tab': (node) => {
+    ui.closeSheet();
+    nav.go(node.dataset.tab);
+  },
+  'open-gear': () => ui.sheet(ui.gearSheet()),
   'retry-sync': async () => {
     ui.closeSheet();
     const result = await store.flushOutbox();
@@ -155,8 +159,14 @@ function render() {
 }
 
 nav.go = (name, next = {}) => {
-  current = name;
-  params = next;
+  // Journal is a segment of Coach, not its own tab.
+  if (name === 'journal') {
+    current = 'coach';
+    params = { segment: 'journal', ...next };
+  } else {
+    current = name;
+    params = next;
+  }
   render();
 };
 nav.refresh = render;
@@ -232,9 +242,7 @@ function subscribe() {
   store.subscribeJobs(() => {
     if (current === 'coach' || current === 'block' || current === 'journal') render();
   });
-  store.subscribeHealth(() => {
-    if (current === 'health') render();
-  });
+  store.subscribeHealth(() => render());
 }
 
 /* iOS freezes a home-screen app in the background and drops its realtime

@@ -3,7 +3,8 @@
    activated here. */
 
 import * as store from './store.js';
-import { h, cleanText, markdown, fmtRest, fmtDuration, fmtTokens, extractJobMeta, encodeJobPrompt, toast, sheet, closeSheet, confirm, el } from './ui.js';
+import { h, cleanText, markdown, fmtRest, extractJobMeta, encodeJobPrompt, toast, sheet, closeSheet, confirm, el, topbarTools, telemetryLine } from './ui.js';
+import { healthAlert } from './screens-health.js';
 import { nav } from './nav.js';
 import { plannedWeeklyVolume, ymd } from './engine.js';
 
@@ -87,7 +88,7 @@ function jobsView() {
   return jobs.map((j) => {
     const kind = j.status === 'failed' ? 'bad' : 'warn';
     const detail = j.status === 'failed' && j.error ? ` — ${h(j.error)}` : '';
-    if (j.status === 'done') return '';
+    if (j.status === 'done') return telemetryLine(extractJobMeta(j));
     return `<div class="banner ${kind}">Block job ${h(j.status)}${detail}</div>`;
   }).join('');
 }
@@ -139,7 +140,7 @@ export function render() {
 
   const head = `<div class="topbar">
     <div><div class="eyebrow">Programme</div><h1>Block</h1></div>
-    <button class="btn sm" data-action="generate-block"${busy ? ' disabled' : ''}>Generate</button>
+    ${topbarTools(`<button class="btn sm" data-action="generate-block"${busy ? ' disabled' : ''}>Generate</button>`, healthAlert(store.state.healthRuns))}
   </div>`;
 
   if (!activeBlock && drafts.length === 0) {
@@ -156,7 +157,7 @@ export function render() {
       <div class="card-title">
         <div><div class="eyebrow">Draft</div><h2>${h(b.name)}</h2></div>
       </div>
-      ${b.rationale ? markdown(b.rationale) : '<p class="muted small">No rationale given.</p>'}
+      ${b.rationale ? `<div class="prose">${markdown(b.rationale)}</div>` : '<p class="muted small">No rationale given.</p>'}
     </div>
     ${volumeTable(b.id)}
     ${daysView(b.id)}
@@ -172,7 +173,7 @@ export function render() {
           <div><div class="eyebrow">Active</div><h2>${h(activeBlock.name)}</h2></div>
           <span class="small muted">${h(activeBlock.starts_on ?? '')}${activeBlock.ends_on ? ` → ${h(activeBlock.ends_on)}` : ''}</span>
         </div>
-        ${activeBlock.rationale ? markdown(activeBlock.rationale) : ''}
+        ${activeBlock.rationale ? `<div class="prose">${markdown(activeBlock.rationale)}</div>` : ''}
       </div>
       ${volumeTable(activeBlock.id)}
       ${daysView(activeBlock.id)}`
