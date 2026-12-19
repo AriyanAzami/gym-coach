@@ -52,6 +52,7 @@ public struct WatchSessionSummary: Hashable, Sendable, Codable, Identifiable {
     public var endedAt: Date
     public var completedSets: [WatchCompletedSet]
     public var workout: WorkoutSummary
+    public var sessionID: String?
 
     public init(
         id: String,
@@ -61,7 +62,8 @@ public struct WatchSessionSummary: Hashable, Sendable, Codable, Identifiable {
         startedAt: Date,
         endedAt: Date,
         completedSets: [WatchCompletedSet],
-        workout: WorkoutSummary
+        workout: WorkoutSummary,
+        sessionID: String? = nil
     ) {
         self.id = id
         self.date = date
@@ -71,5 +73,23 @@ public struct WatchSessionSummary: Hashable, Sendable, Codable, Identifiable {
         self.endedAt = endedAt
         self.completedSets = completedSets
         self.workout = workout
+        self.sessionID = sessionID
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, date, dayIndex, dayName, startedAt, endedAt, completedSets, workout, sessionID
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        date = try c.decode(LocalDate.self, forKey: .date)
+        dayIndex = try c.decodeIfPresent(Int.self, forKey: .dayIndex)
+        dayName = try c.decode(String.self, forKey: .dayName)
+        startedAt = try c.decode(Date.self, forKey: .startedAt)
+        endedAt = try c.decode(Date.self, forKey: .endedAt)
+        completedSets = try c.decode([WatchCompletedSet].self, forKey: .completedSets)
+        workout = try c.decode(WorkoutSummary.self, forKey: .workout)
+        sessionID = try c.decodeIfPresent(String.self, forKey: .sessionID)
     }
 }

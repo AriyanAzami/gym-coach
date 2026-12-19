@@ -28,7 +28,8 @@ struct GuidedSessionView: View {
                 RestCountdownOverlay(
                     rest: rest,
                     workoutManager: session.workoutManager,
-                    onSkip: { session.skipRest() }
+                    onSkip: { session.skipRest() },
+                    onExpired: { session.syncRest() }
                 )
                 .transition(.opacity)
             }
@@ -279,6 +280,7 @@ private struct RestCountdownOverlay: View {
     let rest: WatchRestState
     let workoutManager: WatchWorkoutManager
     let onSkip: () -> Void
+    let onExpired: () -> Void
 
     var body: some View {
         VStack(spacing: 8) {
@@ -298,6 +300,12 @@ private struct RestCountdownOverlay: View {
                     .foregroundStyle(remaining <= 10 ? WatchPalette.warn : WatchPalette.ink)
                     .contentTransition(.numericText(countsDown: true))
                     .accessibilityLabel("Rest, \(remaining) seconds left")
+                    .onChange(of: remaining == 0) { _, expired in
+                        if expired { onExpired() }
+                    }
+                    .onAppear {
+                        if remaining == 0 { onExpired() }
+                    }
             }
 
             Text(rest.nextPrompt)

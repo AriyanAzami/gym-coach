@@ -1,7 +1,16 @@
 import Foundation
 import GymCoachCore
 import Observation
+import SwiftUI
+import UserNotifications
 import WatchKit
+
+enum WatchDeliveryStatus: Equatable {
+    case acknowledgedByPhone
+    case transferredPendingAck
+    case savedLocallyQueued
+    case saveFailed
+}
 
 struct WatchRestState: Equatable {
     let exerciseName: String
@@ -9,11 +18,63 @@ struct WatchRestState: Equatable {
     let totalSeconds: Int
     let endsAt: Date
     let advanceToPage: Int?
+    var warningPlayed = false
+    var notificationScheduled = false
+}
+
+@MainActor
+protocol WatchRestNotifying: AnyObject {
+    func scheduleRestEnd(at endsAt: Date, title: String, body: String)
+    func cancelRestEnd()
+}
+
+/// Schedules a local notification at the end of rest when no `HKWorkoutSession`
+/// is active to keep the Watch app awake with the wrist down.
+@MainActor
+final class WatchNotificationRestNotifier: WatchRestNotifying {
+    nonisolated private static let identifier = "watch-rest"
+    private var requestedAuthorization = false
+
+    func scheduleRestEnd(at endsAt: Date, title: String, body: String) {
+        let interval = endsAt.timeIntervalSinceNow
+        guard interval > 0 else { return }
+        if !requestedAuthorization {
+            requestedAuthorization = true
+            Self.requestPermission()
+        }
+        Self.schedule(after: max(1, interval), title: title, body: body)
+    }
+
+    func cancelRestEnd() {
+        Self.cancel()
+    }
+
+    private nonisolated static func requestPermission() {
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
+    }
+
+    private nonisolated static func schedule(after seconds: TimeInterval, title: String, body: String) {
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
+        content.sound = .default
+        content.interruptionLevel = .timeSensitive
+        let trigger = UNTimeIntervalNotificationTrigger(timeInterval: seconds, repeats: false)
+        let center = UNUserNotificationCenter.current()
+        center.removePendingNotificationRequests(withIdentifiers: [identifier])
+        center.add(UNNotificationRequest(identifier: identifier, content: content, trigger: trigger)) { _ in }
+    }
+
+    private nonisolated static func cancel() {
+        let center = UNUserNotificationCenter.current()
+        center.removePendingNotificationRequests(withIdentifiers: [identifier])
+        center.removeDeliveredNotifications(withIdentifiers: [identifier])
+    }
 }
 
 /// Active guided session state on Apple Watch: tracks current exercise page,
 /// Digital Crown rep adjustments, completed sets with client UUIDs, and the
-/// automatic rest timer with haptics.
+/// automatic rest timer driven from `endsAt`.
 @MainActor
 @Observable
 final class GuidedWorkoutModel {
@@ -30,17 +91,23 @@ final class GuidedWorkoutModel {
     var repsByPosition: [Int: Double]
 
     @ObservationIgnored private let onFinished: @MainActor (WatchSessionSummary) -> Void
+    @ObservationIgnored private let restNotifier: any WatchRestNotifying
+    @ObservationIgnored private let now: () -> Date
     @ObservationIgnored private var restTask: Task<Void, Never>?
 
     init(
         plan: PlanSummary,
         startedAt: Date = Date(),
         workoutManager: WatchWorkoutManager,
+        restNotifier: any WatchRestNotifying = WatchNotificationRestNotifier(),
+        now: @escaping () -> Date = Date.init,
         onFinished: @escaping @MainActor (WatchSessionSummary) -> Void
     ) {
         self.plan = plan
         self.startedAt = startedAt
         self.workoutManager = workoutManager
+        self.restNotifier = restNotifier
+        self.now = now
         self.onFinished = onFinished
         var initialReps: [Int: Double] = [:]
         for slot in plan.slots {
@@ -94,7 +161,7 @@ final class GuidedWorkoutModel {
             unit: slot.targetUnit,
             reps: reps,
             partial: false,
-            completedAt: Date()
+            completedAt: now()
         )
         completedSets.append(completed)
 
@@ -132,11 +199,58 @@ final class GuidedWorkoutModel {
         }
     }
 
+    /// Reconciles active rest against `endsAt` (called on foreground resume,
+    /// clock expiry, and task wakeup) so haptics and page advance recover even
+    /// after watchOS suspends the app with the wrist down.
+    func syncRest() {
+        guard var rest = activeRest else { return }
+        let schedule = WatchRestSchedule(
+            totalSeconds: rest.totalSeconds,
+            endsAt: rest.endsAt,
+            warningPlayed: rest.warningPlayed
+        )
+
+        switch schedule.evaluate(at: now()) {
+        case .finished(let playHaptic):
+            let nextPage = rest.advanceToPage
+            cancelRest()
+            if playHaptic {
+                WKInterfaceDevice.current().play(.success)
+            }
+            if let nextPage {
+                currentPage = nextPage
+            }
+
+        case .playWarning(let remainingSeconds):
+            rest.warningPlayed = true
+            activeRest = rest
+            WKInterfaceDevice.current().play(.notification)
+            scheduleRestWakeup(after: remainingSeconds)
+
+        case .waitForWarning(let secondsUntilWarning):
+            scheduleRestWakeup(after: secondsUntilWarning)
+
+        case .waitForEnd(let remainingSeconds):
+            scheduleRestWakeup(after: remainingSeconds)
+        }
+    }
+
+    func handleScenePhase(_ phase: ScenePhase) {
+        switch phase {
+        case .active:
+            syncRest()
+        case .inactive, .background:
+            ensureNotificationFallbackIfNeeded()
+        @unknown default:
+            break
+        }
+    }
+
     func finishWorkout() async {
         guard !isFinishing else { return }
         isFinishing = true
         cancelRest()
-        let endedAt = Date()
+        let endedAt = now()
         let workoutSummary = await workoutManager.finish(at: endedAt)
         WKInterfaceDevice.current().play(.success)
         let summary = WatchSessionSummary(
@@ -147,49 +261,50 @@ final class GuidedWorkoutModel {
             startedAt: startedAt,
             endedAt: endedAt,
             completedSets: completedSets,
-            workout: workoutSummary
+            workout: workoutSummary,
+            sessionID: plan.sessionID
         )
         onFinished(summary)
     }
 
     private func startRest(seconds: Int, exerciseName: String, nextPrompt: String, advanceToPage: Int?) {
         cancelRest()
-        let endsAt = Date().addingTimeInterval(TimeInterval(seconds))
-        activeRest = WatchRestState(
+        let endsAt = now().addingTimeInterval(TimeInterval(seconds))
+        var rest = WatchRestState(
             exerciseName: exerciseName,
             nextPrompt: nextPrompt,
             totalSeconds: seconds,
             endsAt: endsAt,
             advanceToPage: advanceToPage
         )
-        WKInterfaceDevice.current().play(.start)
-
-        restTask = Task { [weak self] in
-            if seconds > 10 {
-                let untilWarning = max(0, endsAt.addingTimeInterval(-10).timeIntervalSinceNow)
-                if untilWarning > 0 {
-                    try? await Task.sleep(for: .seconds(untilWarning))
-                }
-                guard !Task.isCancelled else { return }
-                WKInterfaceDevice.current().play(.notification)
-            }
-
-            let remaining = max(0, endsAt.timeIntervalSinceNow)
-            if remaining > 0 {
-                try? await Task.sleep(for: .seconds(remaining))
-            }
-            guard !Task.isCancelled else { return }
-            self?.restDidFinish()
+        if !workoutManager.isRecordingHealthWorkout {
+            restNotifier.scheduleRestEnd(at: endsAt, title: "Rest over", body: nextPrompt)
+            rest.notificationScheduled = true
         }
+        activeRest = rest
+        WKInterfaceDevice.current().play(.start)
+        syncRest()
     }
 
-    private func restDidFinish() {
-        let nextPage = activeRest?.advanceToPage
-        activeRest = nil
-        restTask = nil
-        WKInterfaceDevice.current().play(.success)
-        if let nextPage {
-            currentPage = nextPage
+    private func ensureNotificationFallbackIfNeeded() {
+        guard var rest = activeRest,
+              !workoutManager.isRecordingHealthWorkout,
+              !rest.notificationScheduled,
+              rest.endsAt.timeIntervalSince(now()) > 0 else { return }
+        restNotifier.scheduleRestEnd(at: rest.endsAt, title: "Rest over", body: rest.nextPrompt)
+        rest.notificationScheduled = true
+        activeRest = rest
+    }
+
+    private func scheduleRestWakeup(after delay: TimeInterval) {
+        restTask?.cancel()
+        let wait = max(0, delay)
+        restTask = Task { [weak self] in
+            if wait > 0 {
+                try? await Task.sleep(for: .seconds(wait))
+            }
+            guard !Task.isCancelled else { return }
+            self?.syncRest()
         }
     }
 
@@ -197,6 +312,7 @@ final class GuidedWorkoutModel {
         restTask?.cancel()
         restTask = nil
         activeRest = nil
+        restNotifier.cancelRestEnd()
     }
 
     private func nextUnfinishedPage(after index: Int) -> Int? {
@@ -231,64 +347,186 @@ final class WatchAppModel {
     enum Route {
         case today
         case guided(GuidedWorkoutModel)
-        case summary(WatchSessionSummary, sentToPhone: Bool, savedToHealth: Bool)
+        case summary(WatchSessionSummary, savedToHealth: Bool)
     }
 
     private(set) var plan: PlanSummary?
     private(set) var route: Route = .today
+    private(set) var pendingSummaries: [WatchSessionSummary]
+    private(set) var statusMessage: String?
+    private(set) var acknowledgedSummaryIDs: Set<String> = []
+    private(set) var transferredSummaryIDs: Set<String> = []
+    private(set) var failedPersistenceIDs: Set<String> = []
 
     @ObservationIgnored private let planStore: WatchPlanStore
+    @ObservationIgnored private let pendingStore: WatchPendingSummaryStore
     @ObservationIgnored private let workoutManager: WatchWorkoutManager
+    @ObservationIgnored private let now: () -> Date
+    @ObservationIgnored private let timeZone: () -> TimeZone
     @ObservationIgnored private var connectivity: WatchConnectivityClient?
 
     init(
         planStore: WatchPlanStore = WatchPlanStore(),
-        workoutManager: WatchWorkoutManager = WatchWorkoutManager()
+        pendingStore: WatchPendingSummaryStore = WatchPendingSummaryStore(),
+        workoutManager: WatchWorkoutManager = WatchWorkoutManager(),
+        now: @escaping () -> Date = Date.init,
+        timeZone: @escaping () -> TimeZone = { .autoupdatingCurrent }
     ) {
         self.planStore = planStore
+        self.pendingStore = pendingStore
         self.workoutManager = workoutManager
+        self.now = now
+        self.timeZone = timeZone
         self.plan = planStore.load()
-        self.connectivity = WatchConnectivityClient { [weak self] incoming in
-            self?.receive(plan: incoming)
+        self.pendingSummaries = pendingStore.load()
+        self.connectivity = WatchConnectivityClient(
+            onPlanReceived: { [weak self] incoming in
+                self?.receive(plan: incoming)
+            },
+            onSummaryAcknowledged: { [weak self] summaryID in
+                self?.handleSummaryAcknowledged(summaryID)
+            },
+            onActivated: { [weak self] in
+                self?.flushPendingSummaries()
+            },
+            onTransferFailed: { [weak self] summaryID in
+                self?.handleTransferFailed(summaryID)
+            }
+        )
+    }
+
+    var today: LocalDate {
+        LocalDate(now(), timeZone: timeZone())
+    }
+
+    var isPlanForToday: Bool {
+        plan?.isForDate(today) == true
+    }
+
+    var isPlanStale: Bool {
+        guard let plan else { return false }
+        return !plan.isForDate(today)
+    }
+
+    func formattedDate(_ date: LocalDate) -> String {
+        let tz = timeZone()
+        var style = Date.FormatStyle.dateTime.month(.abbreviated).day()
+        style.timeZone = tz
+        return date.startOfDay(in: tz).formatted(style)
+    }
+
+    func deliveryStatus(for summaryID: String) -> WatchDeliveryStatus {
+        if acknowledgedSummaryIDs.contains(summaryID) {
+            return .acknowledgedByPhone
         }
+        if transferredSummaryIDs.contains(summaryID) {
+            return .transferredPendingAck
+        }
+        if pendingSummaries.contains(where: { $0.id == summaryID }) {
+            return .savedLocallyQueued
+        }
+        if failedPersistenceIDs.contains(summaryID) {
+            return .saveFailed
+        }
+        return .savedLocallyQueued
     }
 
     func refreshPlan() {
         connectivity?.requestPlan()
     }
 
+    func flushPendingSummaries() {
+        for summary in pendingSummaries where !transferredSummaryIDs.contains(summary.id) {
+            if connectivity?.sendCompletedSession(summary) == true {
+                transferredSummaryIDs.insert(summary.id)
+            }
+        }
+    }
+
+    func handleScenePhase(_ phase: ScenePhase) {
+        if case .guided(let session) = route {
+            session.handleScenePhase(phase)
+        }
+        if phase == .active {
+            flushPendingSummaries()
+            if case .today = route {
+                refreshPlan()
+            }
+        }
+    }
+
     @discardableResult
     func startSession() -> Bool {
         if case .guided = route { return true }
         guard let plan, !plan.slots.isEmpty else {
+            statusMessage = "No plan synced for today. Open Gym Coach on your iPhone to sync."
             refreshPlan()
             return false
         }
-        let startedAt = Date()
+        guard plan.isForDate(today) else {
+            statusMessage = "Saved plan is from \(formattedDate(plan.date)), not today. Requesting today's plan from your iPhone."
+            refreshPlan()
+            return false
+        }
+
+        statusMessage = nil
+        let startedAt = now()
         let guided = GuidedWorkoutModel(
             plan: plan,
             startedAt: startedAt,
-            workoutManager: workoutManager
+            workoutManager: workoutManager,
+            now: now
         ) { [weak self] summary in
-            guard let self else { return }
-            let sent = self.connectivity?.sendCompletedSession(summary) ?? false
-            self.route = .summary(summary, sentToPhone: sent, savedToHealth: self.workoutManager.savedToHealth)
+            self?.finishAndPersist(summary)
         }
         route = .guided(guided)
         WKInterfaceDevice.current().play(.start)
-        Task {
-            await workoutManager.start(at: startedAt)
-        }
+        workoutManager.beginStart(at: startedAt)
         return true
     }
 
     func returnToToday() {
         route = .today
+        flushPendingSummaries()
         refreshPlan()
+    }
+
+    private func finishAndPersist(_ summary: WatchSessionSummary) {
+        do {
+            pendingSummaries = try pendingStore.save(summary)
+            failedPersistenceIDs.remove(summary.id)
+        } catch {
+            failedPersistenceIDs.insert(summary.id)
+        }
+
+        if connectivity?.sendCompletedSession(summary) == true {
+            transferredSummaryIDs.insert(summary.id)
+        }
+        route = .summary(summary, savedToHealth: workoutManager.savedToHealth)
+    }
+
+    private func handleSummaryAcknowledged(_ summaryID: String) {
+        acknowledgedSummaryIDs.insert(summaryID)
+        transferredSummaryIDs.remove(summaryID)
+        failedPersistenceIDs.remove(summaryID)
+        if let remaining = try? pendingStore.acknowledge(summaryID) {
+            pendingSummaries = remaining
+        } else {
+            pendingSummaries.removeAll { $0.id == summaryID }
+        }
+    }
+
+    private func handleTransferFailed(_ summaryID: String) {
+        transferredSummaryIDs.remove(summaryID)
     }
 
     private func receive(plan incoming: PlanSummary) {
         plan = incoming
         planStore.save(incoming)
+        if incoming.isForDate(today) {
+            statusMessage = nil
+        } else {
+            statusMessage = "Synced plan is from \(formattedDate(incoming.date)), not today. Open Gym Coach on your iPhone to refresh."
+        }
     }
 }

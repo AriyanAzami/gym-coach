@@ -47,6 +47,16 @@ public struct PlanSummary: Hashable, Sendable, Codable {
         blockID = try c.decodeIfPresent(String.self, forKey: .blockID)
         sessionID = try c.decodeIfPresent(String.self, forKey: .sessionID)
     }
+
+    /// True only when this plan is for the given local calendar date.
+    public func isForDate(_ localDate: LocalDate) -> Bool {
+        date == localDate
+    }
+
+    /// True only when this plan matches today's local date in `timeZone`.
+    public func isForToday(now: Date = Date(), timeZone: TimeZone = .autoupdatingCurrent) -> Bool {
+        isForDate(LocalDate(now, timeZone: timeZone))
+    }
 }
 
 public struct PlanSlot: Hashable, Sendable, Codable, Identifiable {

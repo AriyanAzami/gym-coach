@@ -1,3 +1,4 @@
+import Foundation
 import XCTest
 @testable import GymCoachCore
 
@@ -92,7 +93,8 @@ final class WatchMessageTests: XCTestCase {
                 completedAt: Fixture.instant("2026-03-02T17:15:00Z")
             ),
         ],
-        workout: workout
+        workout: workout,
+        sessionID: "session-1"
     )
 
     func testRoundTripThroughData() throws {
@@ -100,6 +102,7 @@ final class WatchMessageTests: XCTestCase {
             .todayPlan(plan),
             .workoutFinished(workout),
             .sessionCompleted(completedSession),
+            .sessionAcknowledged("00000000-0000-4000-8000-000000000099"),
             .requestPlan,
         ]
         for message in messages {
@@ -112,6 +115,7 @@ final class WatchMessageTests: XCTestCase {
             .todayPlan(plan),
             .workoutFinished(workout),
             .sessionCompleted(completedSession),
+            .sessionAcknowledged("00000000-0000-4000-8000-000000000099"),
             .requestPlan,
         ]
         for message in messages {
@@ -134,6 +138,10 @@ final class WatchMessageTests: XCTestCase {
         let sessionJSON = String(decoding: try WatchMessage.sessionCompleted(completedSession).encoded(), as: UTF8.self)
         XCTAssertTrue(sessionJSON.contains(#""type":"sessionCompleted""#))
         XCTAssertTrue(sessionJSON.contains(#""id":"00000000-0000-4000-8000-000000000099""#))
+        XCTAssertTrue(sessionJSON.contains(#""sessionID":"session-1""#))
+
+        let ackJSON = String(decoding: try WatchMessage.sessionAcknowledged("sum-42").encoded(), as: UTF8.self)
+        XCTAssertEqual(ackJSON, #"{"summaryID":"sum-42","type":"sessionAcknowledged"}"#)
     }
 
     func testLegacyPlanPayloadDecodesWithSafeDefaults() throws {
@@ -191,5 +199,97 @@ final class WatchMessageTests: XCTestCase {
     func testMissingOrUnknownPayloadThrows() {
         XCTAssertThrowsError(try WatchMessage(dictionary: [:]))
         XCTAssertThrowsError(try WatchMessage(data: Data(#"{"type":"somethingElse"}"#.utf8)))
+    }
+
+    func testLegacySessionCompletedPayloadDecodesWithoutSessionID() throws {
+        var withoutSessionID = completedSession
+        withoutSessionID.sessionID = nil
+        let encoded = try WatchMessage.sessionCompleted(withoutSessionID).encoded()
+        let decoded = try WatchMessage(data: encoded)
+        guard case .sessionCompleted(let summary) = decoded else {
+            return XCTFail("expected sessionCompleted")
+        }
+        XCTAssertNil(summary.sessionID)
+        XCTAssertEqual(summary.id, completedSession.id)
+    }
+
+    func testPendingSummaryStorePersistsDeduplicatesAndClearsOnAck() throws {
+        let fileURL = FileManager.default.temporaryDirectory
+            .appending(path: "watch-pending-\(UUID().uuidString)")
+            .appending(path: "pending-summaries.json")
+        let store = WatchPendingSummaryStore(fileURL: fileURL)
+
+        XCTAssertEqual(store.load(), [])
+
+        let first = completedSession
+        var second = completedSession
+        second.id = "00000000-0000-4000-8000-000000000100"
+
+        try store.save(first)
+        try store.save(first)
+        XCTAssertEqual(store.load().map(\.id), [first.id])
+        XCTAssertTrue(store.contains(first.id))
+
+        try store.save(second)
+        let reloaded = WatchPendingSummaryStore(fileURL: fileURL)
+        XCTAssertEqual(reloaded.load().map(\.id), [first.id, second.id])
+
+        try reloaded.acknowledge(first.id)
+        XCTAssertFalse(reloaded.contains(first.id))
+        XCTAssertEqual(reloaded.load().map(\.id), [second.id])
+
+        try reloaded.acknowledge("nonexistent")
+        XCTAssertEqual(reloaded.load().map(\.id), [second.id])
+
+        try reloaded.acknowledge(second.id)
+        XCTAssertEqual(WatchPendingSummaryStore(fileURL: fileURL).load(), [])
+    }
+
+    func testPlanSummaryIsForTodayChecksLocalDate() {
+        let utc = TimeZone(identifier: "UTC")!
+        let tokyo = TimeZone(identifier: "Asia/Tokyo")!
+        let lateUTC = Fixture.instant("2026-03-02T23:30:00Z")
+
+        XCTAssertTrue(plan.isForToday(now: lateUTC, timeZone: utc))
+        XCTAssertFalse(plan.isForToday(now: lateUTC, timeZone: tokyo))
+
+        var yesterdayPlan = plan
+        yesterdayPlan.date = Fixture.day("2026-03-01")
+        XCTAssertFalse(yesterdayPlan.isForToday(now: lateUTC, timeZone: utc))
+    }
+
+    func testWatchRestScheduleEvaluatesWarningAndCompletionFromEndsAt() {
+        let start = Fixture.instant("2026-03-02T17:00:00Z")
+        let endsAt = start.addingTimeInterval(90)
+        var schedule = WatchRestSchedule(totalSeconds: 90, endsAt: endsAt)
+
+        XCTAssertEqual(
+            schedule.evaluate(at: start.addingTimeInterval(20)),
+            .waitForWarning(secondsUntilWarning: 60)
+        )
+        XCTAssertEqual(
+            schedule.evaluate(at: start.addingTimeInterval(82)),
+            .playWarning(remainingSeconds: 8)
+        )
+
+        schedule.warningPlayed = true
+        XCTAssertEqual(
+            schedule.evaluate(at: start.addingTimeInterval(82)),
+            .waitForEnd(remainingSeconds: 8)
+        )
+        XCTAssertEqual(
+            schedule.evaluate(at: start.addingTimeInterval(95)),
+            .finished(playHaptic: true)
+        )
+        XCTAssertEqual(
+            schedule.evaluate(at: start.addingTimeInterval(180)),
+            .finished(playHaptic: false)
+        )
+
+        let shortRest = WatchRestSchedule(totalSeconds: 10, endsAt: start.addingTimeInterval(10))
+        XCTAssertEqual(
+            shortRest.evaluate(at: start.addingTimeInterval(2)),
+            .waitForEnd(remainingSeconds: 8)
+        )
     }
 }

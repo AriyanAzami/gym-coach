@@ -8,15 +8,20 @@ struct TodayWatchView: View {
         NavigationStack {
             Group {
                 if let plan = model.plan, !plan.slots.isEmpty {
-                    planContent(plan)
+                    if model.isPlanForToday {
+                        planContent(plan)
+                    } else {
+                        stalePlanContent(plan)
+                    }
                 } else {
                     emptyContent
                 }
             }
             .background(WatchPalette.background)
-            .navigationTitle(model.plan?.dayName ?? "Gym Coach")
+            .navigationTitle(model.isPlanForToday ? (model.plan?.dayName ?? "Gym Coach") : "Gym Coach")
         }
         .onAppear {
+            model.flushPendingSummaries()
             model.refreshPlan()
         }
     }
@@ -28,6 +33,14 @@ struct TodayWatchView: View {
                     _ = model.startSession()
                 }
                 .accessibilityHint("Starts today's guided session")
+
+                if let status = model.statusMessage {
+                    statusBanner(status)
+                }
+
+                if !model.pendingSummaries.isEmpty {
+                    pendingSyncBanner
+                }
 
                 if !plan.sessionWarnings.isEmpty {
                     WatchPlateCard {
@@ -55,6 +68,7 @@ struct TodayWatchView: View {
                 }
 
                 Button {
+                    model.flushPendingSummaries()
                     model.refreshPlan()
                 } label: {
                     Label("Sync from iPhone", systemImage: "arrow.clockwise")
@@ -67,6 +81,52 @@ struct TodayWatchView: View {
             }
             .padding(.horizontal, 4)
             .padding(.bottom, 12)
+        }
+    }
+
+    private func stalePlanContent(_ plan: PlanSummary) -> some View {
+        ScrollView {
+            VStack(spacing: 10) {
+                Image(systemName: "calendar.badge.exclamationmark")
+                    .font(.title2)
+                    .foregroundStyle(WatchPalette.warn)
+                Text("Plan out of date")
+                    .font(.headline)
+                    .foregroundStyle(WatchPalette.ink)
+                Text(model.statusMessage ?? "Saved plan (\(plan.dayName)) is from \(model.formattedDate(plan.date)), not today. Open Gym Coach on your iPhone to sync today's session.")
+                    .font(.caption2)
+                    .foregroundStyle(WatchPalette.muted)
+                    .multilineTextAlignment(.center)
+                if !model.pendingSummaries.isEmpty {
+                    pendingSyncBanner
+                }
+                WatchActionPill("Sync Today's Plan", systemImage: "arrow.clockwise", prominent: true) {
+                    model.flushPendingSummaries()
+                    model.refreshPlan()
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 12)
+        }
+    }
+
+    private func statusBanner(_ message: String) -> some View {
+        WatchPlateCard {
+            Label(message, systemImage: "exclamationmark.triangle.fill")
+                .font(.caption2)
+                .foregroundStyle(WatchPalette.warn)
+        }
+    }
+
+    private var pendingSyncBanner: some View {
+        let count = model.pendingSummaries.count
+        return WatchPlateCard {
+            Label(
+                "\(count) \(count == 1 ? "workout" : "workouts") waiting to sync to iPhone",
+                systemImage: "clock.arrow.circlepath"
+            )
+            .font(.caption2)
+            .foregroundStyle(WatchPalette.muted)
         }
     }
 
@@ -115,11 +175,15 @@ struct TodayWatchView: View {
                 Text("No plan synced")
                     .font(.headline)
                     .foregroundStyle(WatchPalette.ink)
-                Text("Open Gym Coach on your iPhone to sync today's session.")
+                Text(model.statusMessage ?? "Open Gym Coach on your iPhone to sync today's session.")
                     .font(.caption2)
                     .foregroundStyle(WatchPalette.muted)
                     .multilineTextAlignment(.center)
+                if !model.pendingSummaries.isEmpty {
+                    pendingSyncBanner
+                }
                 WatchActionPill("Refresh", systemImage: "arrow.clockwise") {
+                    model.flushPendingSummaries()
                     model.refreshPlan()
                 }
             }

@@ -13,6 +13,7 @@ struct GymCoachWatchApp: App {
 
 struct WatchRootView: View {
     let model: WatchAppModel
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         Group {
@@ -21,14 +22,17 @@ struct WatchRootView: View {
                 TodayWatchView(model: model)
             case .guided(let session):
                 GuidedSessionView(session: session)
-            case .summary(let summary, let sentToPhone, let savedToHealth):
+            case .summary(let summary, let savedToHealth):
                 WatchSummaryView(
                     summary: summary,
-                    sentToPhone: sentToPhone,
+                    deliveryStatus: model.deliveryStatus(for: summary.id),
                     savedToHealth: savedToHealth,
                     onDone: { model.returnToToday() }
                 )
             }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            model.handleScenePhase(phase)
         }
     }
 }

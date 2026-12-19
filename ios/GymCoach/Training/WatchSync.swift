@@ -141,12 +141,30 @@ final class WatchSessionInbox {
         var workoutsByDate: [String: WorkoutSummary] = [:]
     }
 
+    private struct EnqueueResult {
+        let insertedCount: Int
+        let unmatchedSets: [WatchCompletedSet]
+        let skippedSets: [WatchCompletedSet]
+
+        var allAccountedFor: Bool {
+            unmatchedSets.isEmpty && skippedSets.isEmpty
+        }
+    }
+
+    private enum TargetSession {
+        case open(SessionRecord)
+        case closed(SessionRecord)
+        case none
+    }
+
     private static let maxProcessedHistory = 200
 
     private(set) var pendingSummaries: [WatchSessionSummary] = []
     private(set) var lastError: String?
     @ObservationIgnored private var processedIDs: [String] = []
+    @ObservationIgnored private var inFlightIDs: Set<String> = []
     @ObservationIgnored private var workoutsByDate: [String: WorkoutSummary] = [:]
+    @ObservationIgnored private var lastSaveSucceeded = true
     @ObservationIgnored private let fileURL: URL?
 
     init(fileURL: URL?) {
@@ -172,36 +190,57 @@ final class WatchSessionInbox {
         save()
     }
 
-    /// Handles a completed Watch session. If a matching phone session is open,
-    /// enqueues its sets directly through the outbox without duplicates;
-    /// otherwise keeps it pending so the owner can confirm in Log.
+    /// True once `summaryID` is no longer in-flight and has been durably stored
+    /// as either processed or pending on disk.
+    func hasDurablyRecorded(_ summaryID: String) -> Bool {
+        lastSaveSucceeded
+            && !inFlightIDs.contains(summaryID)
+            && (processedIDs.contains(summaryID) || pendingSummaries.contains(where: { $0.id == summaryID }))
+    }
+
+    /// Handles a completed Watch session. Single-flight per summary ID; if a
+    /// matching open session exists, enqueues its sets through the outbox and
+    /// marks the summary processed only once every completed set is inserted or
+    /// already present. Otherwise keeps it pending for confirmation in Log.
     @discardableResult
     func receive(_ summary: WatchSessionSummary, store: TrainingStore) async -> WatchImportOutcome {
-        if processedIDs.contains(summary.id) {
+        if processedIDs.contains(summary.id) || inFlightIDs.contains(summary.id) {
             return .alreadyHandled
         }
+        inFlightIDs.insert(summary.id)
+        defer { inFlightIDs.remove(summary.id) }
 
-        if store.detail == nil,
-           let open = store.data?.sessions.first(where: { $0.date == summary.date && $0.isOpen }) {
-            await store.open(open.id)
-        }
+        let target = resolveTargetSession(for: summary, store: store)
 
-        if let detail = store.detail,
-           detail.session.isOpen,
-           detail.session.date == summary.date,
-           !detail.exercises.isEmpty {
-            do {
-                let inserted = try await enqueueSets(from: summary, into: detail, store: store)
-                markProcessed(summary.id)
-                pendingSummaries.removeAll { $0.id == summary.id }
-                workoutsByDate[summary.date.description] = summary.workout
-                lastError = nil
-                save()
-                return .imported(insertedCount: inserted, sessionID: detail.session.id)
-            } catch {
-                lastError = ErrorText.message(for: error)
-                storePending(summary)
-                return .queuedForConfirmation
+        if case .open(let targetSession) = target {
+            if store.detail == nil {
+                await store.open(targetSession.id)
+            }
+
+            if let detail = store.detail,
+               detail.session.id == targetSession.id,
+               detail.session.isOpen,
+               detail.session.date == summary.date,
+               !detail.exercises.isEmpty {
+                do {
+                    let result = try await enqueueSets(from: summary, into: detail, store: store)
+                    if result.allAccountedFor {
+                        markProcessed(summary.id)
+                        pendingSummaries.removeAll { $0.id == summary.id }
+                        workoutsByDate[summary.date.description] = summary.workout
+                        lastError = nil
+                        save()
+                        return .imported(insertedCount: result.insertedCount, sessionID: detail.session.id)
+                    } else {
+                        lastError = incompleteImportMessage(for: result)
+                        storePending(summary)
+                        return .queuedForConfirmation
+                    }
+                } catch {
+                    lastError = ErrorText.message(for: error)
+                    storePending(summary)
+                    return .queuedForConfirmation
+                }
             }
         }
 
@@ -209,33 +248,75 @@ final class WatchSessionInbox {
         return .queuedForConfirmation
     }
 
-    /// Confirms a pending Watch summary from Log: starts today's session if none
-    /// is open, enqueues the Watch's completed sets via the outbox, and clears it.
+    /// Confirms a pending Watch summary from Log: targets the session for
+    /// `summary.date` (and `summary.sessionID` when present), never starts a
+    /// session for a different date or after the target session is closed, and
+    /// clears the pending card only when every completed set is accounted for.
     @discardableResult
     func confirm(_ summaryID: String, today: TodayModel, store: TrainingStore) async -> Int {
+        guard !processedIDs.contains(summaryID), !inFlightIDs.contains(summaryID) else { return 0 }
         guard let summary = pendingSummaries.first(where: { $0.id == summaryID }) else { return 0 }
+        inFlightIDs.insert(summaryID)
+        defer { inFlightIDs.remove(summaryID) }
         lastError = nil
 
-        if store.detail == nil || store.detail?.session.isOpen == false {
-            if let open = store.data?.sessions.first(where: { $0.date == summary.date && $0.isOpen }) {
-                await store.open(open.id)
-            } else {
-                _ = await today.start()
+        let target = resolveTargetSession(for: summary, store: store)
+        let targetSessionID: String
+
+        switch target {
+        case .closed(let closedSession):
+            lastError = "The session for \(TodayPlanner.display(closedSession.date, store.timeZone)) is already finished, so these Apple Watch sets were kept pending."
+            return 0
+
+        case .open(let openSession):
+            if store.detail?.session.id != openSession.id || store.detail?.exercises.isEmpty == true {
+                await store.open(openSession.id)
             }
+            targetSessionID = openSession.id
+
+        case .none:
+            guard summary.date == store.today else {
+                lastError = "This Apple Watch workout is from \(TodayPlanner.display(summary.date, store.timeZone)), not today, and has no open session to import into."
+                return 0
+            }
+            guard let startedID = await today.start() else {
+                lastError = today.startProblem ?? "Start today's session first before importing sets from Apple Watch."
+                return 0
+            }
+            targetSessionID = startedID
         }
 
-        guard let detail = store.detail, detail.session.isOpen, !detail.exercises.isEmpty else {
+        guard let detail = store.detail,
+              detail.session.id == targetSessionID,
+              detail.session.date == summary.date else {
+            lastError = "Could not open the session for \(TodayPlanner.display(summary.date, store.timeZone)) to import Apple Watch sets."
+            return 0
+        }
+
+        guard detail.session.isOpen else {
+            lastError = "The session for \(TodayPlanner.display(detail.session.date, store.timeZone)) is already finished, so these Apple Watch sets were kept pending."
+            return 0
+        }
+
+        guard !detail.exercises.isEmpty else {
             lastError = "Start today's session first before importing sets from Apple Watch."
             return 0
         }
 
         do {
-            let inserted = try await enqueueSets(from: summary, into: detail, store: store)
-            markProcessed(summary.id)
-            pendingSummaries.removeAll { $0.id == summary.id }
-            workoutsByDate[summary.date.description] = summary.workout
-            save()
-            return inserted
+            let result = try await enqueueSets(from: summary, into: detail, store: store)
+            if result.allAccountedFor {
+                markProcessed(summary.id)
+                pendingSummaries.removeAll { $0.id == summary.id }
+                workoutsByDate[summary.date.description] = summary.workout
+                lastError = nil
+                save()
+            } else {
+                lastError = incompleteImportMessage(for: result)
+                workoutsByDate[summary.date.description] = summary.workout
+                save()
+            }
+            return result.insertedCount
         } catch {
             lastError = ErrorText.message(for: error)
             return 0
@@ -243,23 +324,84 @@ final class WatchSessionInbox {
     }
 
     func dismiss(_ summaryID: String) {
+        guard !inFlightIDs.contains(summaryID) else { return }
         markProcessed(summaryID)
         pendingSummaries.removeAll { $0.id == summaryID }
         save()
+    }
+
+    private func resolveTargetSession(
+        for summary: WatchSessionSummary,
+        store: TrainingStore
+    ) -> TargetSession {
+        var allSessions = store.data?.sessions ?? []
+        if let detailSession = store.detail?.session {
+            if let index = allSessions.firstIndex(where: { $0.id == detailSession.id }) {
+                if !detailSession.isOpen && allSessions[index].isOpen {
+                    allSessions[index] = detailSession
+                }
+            } else {
+                allSessions.append(detailSession)
+            }
+        }
+
+        if let sessionID = summary.sessionID,
+           let byID = allSessions.first(where: { $0.id == sessionID }) {
+            if byID.date == summary.date {
+                return byID.isOpen ? .open(byID) : .closed(byID)
+            }
+            if !byID.isOpen {
+                return .closed(byID)
+            }
+        }
+
+        let sameDate = allSessions.filter { $0.date == summary.date && $0.kind == "training" }
+        if let dayIndex = summary.dayIndex,
+           let openSameDay = sameDate.first(where: { $0.isOpen && $0.dayIndex == dayIndex }) {
+            return .open(openSameDay)
+        }
+        if let openAny = sameDate.first(where: \.isOpen) {
+            return .open(openAny)
+        }
+        if let dayIndex = summary.dayIndex,
+           let closedSameDay = sameDate.first(where: { !$0.isOpen && $0.dayIndex == dayIndex }) {
+            return .closed(closedSameDay)
+        }
+        if let closedAny = sameDate.first(where: { !$0.isOpen }) {
+            return .closed(closedAny)
+        }
+        return .none
     }
 
     private func enqueueSets(
         from summary: WatchSessionSummary,
         into detail: SessionDetail,
         store: TrainingStore
-    ) async throws -> Int {
+    ) async throws -> EnqueueResult {
+        let sessionExerciseIDs = Set(detail.exercises.map(\.id))
         var existingIDs = Set(detail.sets.map(\.id))
         var existingSlots = Set(detail.sets.map { "\($0.sessionExerciseID)|\($0.setNo)" })
+        var outboxSlotByID: [String: String] = [:]
 
-        for write in await store.outbox.all where write.table == "sets" && write.action == .insert {
-            for row in write.decodedBody([SetInsert].self) ?? [] {
-                existingIDs.insert(row.id)
-                existingSlots.insert("\(row.sessionExerciseID)|\(row.setNo)")
+        for write in await store.outbox.all where write.table == "sets" {
+            switch write.action {
+            case .insert:
+                for row in write.decodedBody([SetInsert].self) ?? [] {
+                    guard sessionExerciseIDs.contains(row.sessionExerciseID) else { continue }
+                    let slotKey = "\(row.sessionExerciseID)|\(row.setNo)"
+                    existingIDs.insert(row.id)
+                    existingSlots.insert(slotKey)
+                    outboxSlotByID[row.id] = slotKey
+                }
+            case .delete:
+                for id in write.rowIDs {
+                    existingIDs.remove(id)
+                    if let slotKey = outboxSlotByID.removeValue(forKey: id) {
+                        existingSlots.remove(slotKey)
+                    }
+                }
+            case .update:
+                break
             }
         }
 
@@ -269,12 +411,23 @@ final class WatchSessionInbox {
         }
 
         var inserts: [SetInsert] = []
+        var unmatchedSets: [WatchCompletedSet] = []
+        var skippedSets: [WatchCompletedSet] = []
+
         for completed in sortedSets {
-            guard let exercise = matchExercise(for: completed, in: detail.exercises), !exercise.isSkipped else {
+            if existingIDs.contains(completed.id) {
+                continue
+            }
+            guard let exercise = matchExercise(for: completed, in: detail.exercises) else {
+                unmatchedSets.append(completed)
+                continue
+            }
+            if exercise.isSkipped {
+                skippedSets.append(completed)
                 continue
             }
             let slotKey = "\(exercise.id)|\(completed.setNumber)"
-            guard !existingIDs.contains(completed.id), !existingSlots.contains(slotKey) else {
+            if existingSlots.contains(slotKey) {
                 continue
             }
             let insert = SetInsert(
@@ -291,19 +444,48 @@ final class WatchSessionInbox {
             existingSlots.insert(slotKey)
         }
 
-        guard !inserts.isEmpty else { return 0 }
+        if !inserts.isEmpty {
+            let write = try PendingWrite.insert(
+                into: "sets",
+                inserts,
+                queuedAt: store.now(),
+                ownerUserID: store.currentUserID,
+                groupID: detail.session.id
+            )
+            let stamped = try await store.enqueue(write)
+            store.apply(stamped)
+            store.flushSoon()
+        }
 
-        let write = try PendingWrite.insert(
-            into: "sets",
-            inserts,
-            queuedAt: store.now(),
-            ownerUserID: store.currentUserID,
-            groupID: detail.session.id
+        return EnqueueResult(
+            insertedCount: inserts.count,
+            unmatchedSets: unmatchedSets,
+            skippedSets: skippedSets
         )
-        let stamped = try await store.enqueue(write)
-        store.apply(stamped)
-        store.flushSoon()
-        return inserts.count
+    }
+
+    private func incompleteImportMessage(for result: EnqueueResult) -> String {
+        let skippedNames = uniqueExerciseNames(from: result.skippedSets)
+        let unmatchedNames = uniqueExerciseNames(from: result.unmatchedSets)
+        if !skippedNames.isEmpty, !unmatchedNames.isEmpty {
+            return "Some Apple Watch sets were kept pending because \(skippedNames) is skipped and \(unmatchedNames) does not match this session."
+        }
+        if !skippedNames.isEmpty {
+            return "Some Apple Watch sets were kept pending because \(skippedNames) is skipped in this session. Unskip to import, or dismiss."
+        }
+        if !unmatchedNames.isEmpty {
+            return "Some Apple Watch sets (\(unmatchedNames)) do not match exercises in this session and were kept pending."
+        }
+        return "Some Apple Watch sets could not be imported and were kept pending."
+    }
+
+    private func uniqueExerciseNames(from sets: [WatchCompletedSet]) -> String {
+        var seen: Set<String> = []
+        var names: [String] = []
+        for set in sets where seen.insert(set.exerciseName).inserted {
+            names.append(set.exerciseName)
+        }
+        return names.joined(separator: ", ")
     }
 
     private func matchExercise(
@@ -315,6 +497,9 @@ final class WatchSessionInbox {
         }
         if let exerciseID = completed.exerciseID, let byExercise = exercises.first(where: { $0.exerciseID == exerciseID }) {
             return byExercise
+        }
+        guard completed.slotID == nil, completed.exerciseID == nil else {
+            return nil
         }
         return exercises.first { $0.position == completed.slotPosition }
     }
@@ -337,13 +522,22 @@ final class WatchSessionInbox {
         }
     }
 
-    private func save() {
-        guard let fileURL else { return }
+    @discardableResult
+    private func save() -> Bool {
+        guard let fileURL else {
+            lastSaveSucceeded = true
+            return true
+        }
         let state = StoredState(pending: pendingSummaries, processedIDs: processedIDs, workoutsByDate: workoutsByDate)
         do {
             try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
             try JSONEncoder().encode(state).write(to: fileURL, options: [.atomic])
-        } catch {}
+            lastSaveSucceeded = true
+            return true
+        } catch {
+            lastSaveSucceeded = false
+            return false
+        }
     }
 }
 
@@ -429,12 +623,26 @@ final class WatchSync {
                 await training.restoreSavedIfNeeded()
             }
             _ = await inbox.receive(summary, store: training)
+            if inbox.hasDurablyRecorded(summary.id) {
+                acknowledgeOnWatch(summary.id)
+            }
             return nil
         case .workoutFinished(let workout):
             inbox.recordWorkoutOnly(workout, for: training.today)
             return nil
-        case .todayPlan:
+        case .todayPlan, .sessionAcknowledged:
             return nil
+        }
+    }
+
+    private func acknowledgeOnWatch(_ summaryID: String) {
+        guard WCSession.isSupported() else { return }
+        let session = WCSession.default
+        guard session.activationState == .activated, session.isPaired, session.isWatchAppInstalled else { return }
+        guard let payload = try? WatchMessage.sessionAcknowledged(summaryID).dictionary() else { return }
+        session.transferUserInfo(payload)
+        if session.isReachable {
+            session.sendMessage(payload, replyHandler: nil, errorHandler: nil)
         }
     }
 

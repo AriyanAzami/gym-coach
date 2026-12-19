@@ -3,7 +3,7 @@ import SwiftUI
 
 struct WatchSummaryView: View {
     let summary: WatchSessionSummary
-    let sentToPhone: Bool
+    let deliveryStatus: WatchDeliveryStatus
     let savedToHealth: Bool
     let onDone: () -> Void
 
@@ -29,12 +29,9 @@ struct WatchSummaryView: View {
                 }
 
                 VStack(alignment: .leading, spacing: 3) {
-                    Label(
-                        sentToPhone ? "Sent to iPhone" : "Will sync to iPhone",
-                        systemImage: sentToPhone ? "iphone.and.arrow.forward" : "arrow.triangle.2.circlepath"
-                    )
-                    .font(.caption2)
-                    .foregroundStyle(WatchPalette.muted)
+                    Label(deliveryLabel, systemImage: deliveryIcon)
+                        .font(.caption2)
+                        .foregroundStyle(deliveryStatus == .saveFailed ? WatchPalette.bad : WatchPalette.muted)
 
                     if savedToHealth {
                         Label("Saved to Apple Health", systemImage: "heart.fill")
@@ -50,6 +47,32 @@ struct WatchSummaryView: View {
             .padding(.vertical, 8)
         }
         .background(WatchPalette.background)
+    }
+
+    private var deliveryLabel: String {
+        switch deliveryStatus {
+        case .acknowledgedByPhone:
+            "Synced to iPhone"
+        case .transferredPendingAck:
+            "Queued for iPhone"
+        case .savedLocallyQueued:
+            "Saved on Watch · waiting for iPhone"
+        case .saveFailed:
+            "Could not save workout on Watch"
+        }
+    }
+
+    private var deliveryIcon: String {
+        switch deliveryStatus {
+        case .acknowledgedByPhone:
+            "iphone.and.arrow.forward"
+        case .transferredPendingAck:
+            "arrow.triangle.2.circlepath"
+        case .savedLocallyQueued:
+            "clock.arrow.circlepath"
+        case .saveFailed:
+            "exclamationmark.triangle.fill"
+        }
     }
 
     private func metricRow(_ title: String, value: String) -> some View {

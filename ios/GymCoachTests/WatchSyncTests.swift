@@ -332,4 +332,450 @@ final class WatchSyncTests: XCTestCase {
         XCTAssertEqual(resent, .alreadyHandled)
         XCTAssertTrue(inbox.pendingSummaries.isEmpty)
     }
+
+    @MainActor
+    func testConcurrentDuplicateDeliveriesOnlyEnqueueOnce() async throws {
+        let backend = FakeTrainingBackend()
+        let store = makeTrainingStore(backend)
+        await store.load()
+        let todayModel = TodayModel(store: store)
+        let sessionIDValue = await todayModel.start()
+        let sessionID = try XCTUnwrap(sessionIDValue)
+        await store.flush()
+
+        let inbox = WatchSessionInbox(fileURL: nil)
+        let summary = WatchSessionSummary(
+            id: "watch-concurrent-1",
+            date: F.today,
+            dayIndex: 0,
+            dayName: "Upper A",
+            startedAt: F.now,
+            endedAt: F.now.addingTimeInterval(30 * 60),
+            completedSets: [
+                WatchCompletedSet(
+                    id: "00000000-0000-4000-8000-00000000d001",
+                    slotPosition: 0,
+                    slotID: "slot-bench",
+                    exerciseID: "ex-bench",
+                    exerciseName: "Bench press",
+                    setNumber: 1,
+                    weight: 62.5,
+                    unit: .kg,
+                    reps: 6,
+                    completedAt: F.now.addingTimeInterval(120)
+                ),
+                WatchCompletedSet(
+                    id: "00000000-0000-4000-8000-00000000d002",
+                    slotPosition: 0,
+                    slotID: "slot-bench",
+                    exerciseID: "ex-bench",
+                    exerciseName: "Bench press",
+                    setNumber: 2,
+                    weight: 62.5,
+                    unit: .kg,
+                    reps: 6,
+                    completedAt: F.now.addingTimeInterval(240)
+                ),
+            ],
+            workout: WorkoutSummary(durationMin: 30),
+            sessionID: sessionID
+        )
+
+        let firstTask = Task { @MainActor in
+            await inbox.receive(summary, store: store)
+        }
+        let secondTask = Task { @MainActor in
+            await inbox.receive(summary, store: store)
+        }
+        let outcomes = await [firstTask.value, secondTask.value]
+
+        XCTAssertTrue(outcomes.contains(.imported(insertedCount: 2, sessionID: sessionID)))
+        XCTAssertTrue(outcomes.contains(.alreadyHandled))
+        XCTAssertEqual(store.detail?.sets.count, 2)
+        let queued = await store.outbox.all
+        XCTAssertEqual(queued.count, 1)
+        XCTAssertTrue(inbox.hasDurablyRecorded(summary.id))
+
+        await store.flush()
+        let serverSetRows = await backend.server.rowCount(in: "sets")
+        XCTAssertEqual(serverSetRows, 2)
+    }
+
+    @MainActor
+    func testUnmatchedWatchSetsKeepSummaryPendingAndDoNotAttachWrongExercise() async throws {
+        let backend = FakeTrainingBackend()
+        let store = makeTrainingStore(backend)
+        await store.load()
+        let todayModel = TodayModel(store: store)
+        _ = await todayModel.start()
+        await store.flush()
+
+        let inbox = WatchSessionInbox(fileURL: nil)
+        let summary = WatchSessionSummary(
+            id: "watch-unmatched-1",
+            date: F.today,
+            dayIndex: 0,
+            dayName: "Upper A",
+            startedAt: F.now,
+            endedAt: F.now.addingTimeInterval(25 * 60),
+            completedSets: [
+                WatchCompletedSet(
+                    id: "00000000-0000-4000-8000-00000000e001",
+                    slotPosition: 0,
+                    slotID: "slot-bench",
+                    exerciseID: "ex-bench",
+                    exerciseName: "Bench press",
+                    setNumber: 1,
+                    weight: 62.5,
+                    unit: .kg,
+                    reps: 6,
+                    completedAt: F.now.addingTimeInterval(120)
+                ),
+                WatchCompletedSet(
+                    id: "00000000-0000-4000-8000-00000000e002",
+                    slotPosition: 0,
+                    slotID: "slot-squat",
+                    exerciseID: "ex-squat",
+                    exerciseName: "Back squat",
+                    setNumber: 1,
+                    weight: 100,
+                    unit: .kg,
+                    reps: 5,
+                    completedAt: F.now.addingTimeInterval(240)
+                ),
+            ],
+            workout: WorkoutSummary(durationMin: 25)
+        )
+
+        let outcome = await inbox.receive(summary, store: store)
+        XCTAssertEqual(outcome, .queuedForConfirmation)
+        XCTAssertEqual(inbox.pendingSummaries.map(\.id), ["watch-unmatched-1"])
+        XCTAssertNotNil(inbox.lastError)
+        XCTAssertEqual(store.detail?.sets.count, 1)
+        XCTAssertEqual(store.detail?.sets.first?.id, "00000000-0000-4000-8000-00000000e001")
+
+        // Must not be marked processed, so a resend stays pending rather than returning alreadyHandled.
+        let retryOutcome = await inbox.receive(summary, store: store)
+        XCTAssertEqual(retryOutcome, .queuedForConfirmation)
+        XCTAssertEqual(inbox.pendingSummaries.map(\.id), ["watch-unmatched-1"])
+    }
+
+    @MainActor
+    func testSkippedExerciseKeepsSummaryPendingUntilUnskipped() async throws {
+        let backend = FakeTrainingBackend()
+        let store = makeTrainingStore(backend)
+        await store.load()
+        let todayModel = TodayModel(store: store)
+        _ = await todayModel.start()
+        let log = LogModel(store: store, alerts: FakeRestAlerts(), health: nil)
+        let rowID = try XCTUnwrap(store.detail?.exercises.first(where: { $0.slotID == "slot-row" })?.id)
+        await log.skipExercise(rowID)
+        await store.flush()
+
+        let inbox = WatchSessionInbox(fileURL: nil)
+        let summary = WatchSessionSummary(
+            id: "watch-skipped-1",
+            date: F.today,
+            dayIndex: 0,
+            dayName: "Upper A",
+            startedAt: F.now,
+            endedAt: F.now.addingTimeInterval(25 * 60),
+            completedSets: [
+                WatchCompletedSet(
+                    id: "00000000-0000-4000-8000-00000000f001",
+                    slotPosition: 0,
+                    slotID: "slot-bench",
+                    exerciseID: "ex-bench",
+                    exerciseName: "Bench press",
+                    setNumber: 1,
+                    weight: 62.5,
+                    unit: .kg,
+                    reps: 6,
+                    completedAt: F.now.addingTimeInterval(120)
+                ),
+                WatchCompletedSet(
+                    id: "00000000-0000-4000-8000-00000000f002",
+                    slotPosition: 1,
+                    slotID: "slot-row",
+                    exerciseID: "ex-row",
+                    exerciseName: "Cable row",
+                    setNumber: 1,
+                    weight: 45,
+                    unit: .kg,
+                    reps: 10,
+                    completedAt: F.now.addingTimeInterval(240)
+                ),
+            ],
+            workout: WorkoutSummary(durationMin: 25)
+        )
+
+        let first = await inbox.receive(summary, store: store)
+        XCTAssertEqual(first, .queuedForConfirmation)
+        XCTAssertEqual(inbox.pendingSummaries.map(\.id), ["watch-skipped-1"])
+        XCTAssertNotNil(inbox.lastError)
+        XCTAssertEqual(store.detail?.sets.count, 1)
+
+        await log.unskipExercise(rowID)
+        let confirmed = await inbox.confirm("watch-skipped-1", today: todayModel, store: store)
+        XCTAssertEqual(confirmed, 1)
+        XCTAssertTrue(inbox.pendingSummaries.isEmpty)
+        XCTAssertNil(inbox.lastError)
+        XCTAssertEqual(store.detail?.sets.count, 2)
+
+        let afterDone = await inbox.receive(summary, store: store)
+        XCTAssertEqual(afterDone, .alreadyHandled)
+    }
+
+    @MainActor
+    func testConfirmRefusesClosedTodaySessionAndNeverStartsDuplicateSession() async throws {
+        let backend = FakeTrainingBackend()
+        let store = makeTrainingStore(backend)
+        await store.load()
+        let todayModel = TodayModel(store: store)
+        let startedIDValue = await todayModel.start()
+        let startedID = try XCTUnwrap(startedIDValue)
+        let log = LogModel(store: store, alerts: FakeRestAlerts(), health: nil)
+        await log.beginFinish()
+        let form = try XCTUnwrap(log.finishForm)
+        let finished = await log.finish(form)
+        XCTAssertTrue(finished)
+        await store.flush()
+
+        let inbox = WatchSessionInbox(fileURL: nil)
+        let summary = WatchSessionSummary(
+            id: "watch-closed-today",
+            date: F.today,
+            dayIndex: 0,
+            dayName: "Upper A",
+            startedAt: F.now,
+            endedAt: F.now.addingTimeInterval(20 * 60),
+            completedSets: [
+                WatchCompletedSet(
+                    id: "00000000-0000-4000-8000-00000000f101",
+                    slotPosition: 0,
+                    slotID: "slot-bench",
+                    exerciseID: "ex-bench",
+                    exerciseName: "Bench press",
+                    setNumber: 1,
+                    weight: 62.5,
+                    unit: .kg,
+                    reps: 6,
+                    completedAt: F.now.addingTimeInterval(120)
+                ),
+            ],
+            workout: WorkoutSummary(durationMin: 20),
+            sessionID: startedID
+        )
+
+        let outcome = await inbox.receive(summary, store: store)
+        XCTAssertEqual(outcome, .queuedForConfirmation)
+
+        let inserted = await inbox.confirm(summary.id, today: todayModel, store: store)
+        XCTAssertEqual(inserted, 0)
+        XCTAssertEqual(inbox.pendingSummaries.map(\.id), [summary.id])
+        XCTAssertNotNil(inbox.lastError)
+        XCTAssertEqual(store.data?.sessions.count, 1)
+        XCTAssertNil(store.detail)
+    }
+
+    @MainActor
+    func testConfirmNeverImportsYesterdaySummaryIntoTodayOrStartsWrongDate() async throws {
+        let backend = FakeTrainingBackend()
+        let store = makeTrainingStore(backend)
+        await store.load()
+        let todayModel = TodayModel(store: store)
+        _ = await todayModel.start()
+        await store.flush()
+
+        let yesterday = F.today.adding(days: -1)
+        let inbox = WatchSessionInbox(fileURL: nil)
+        let summary = WatchSessionSummary(
+            id: "watch-yesterday-1",
+            date: yesterday,
+            dayIndex: 0,
+            dayName: "Upper A",
+            startedAt: F.now.addingTimeInterval(-86_400),
+            endedAt: F.now.addingTimeInterval(-84_600),
+            completedSets: [
+                WatchCompletedSet(
+                    id: "00000000-0000-4000-8000-00000000f201",
+                    slotPosition: 0,
+                    slotID: "slot-bench",
+                    exerciseID: "ex-bench",
+                    exerciseName: "Bench press",
+                    setNumber: 1,
+                    weight: 60,
+                    unit: .kg,
+                    reps: 8,
+                    completedAt: F.now.addingTimeInterval(-85_800)
+                ),
+            ],
+            workout: WorkoutSummary(durationMin: 30)
+        )
+
+        let outcome = await inbox.receive(summary, store: store)
+        XCTAssertEqual(outcome, .queuedForConfirmation)
+
+        let insertedIntoOpenToday = await inbox.confirm(summary.id, today: todayModel, store: store)
+        XCTAssertEqual(insertedIntoOpenToday, 0)
+        XCTAssertEqual(inbox.pendingSummaries.map(\.id), [summary.id])
+        XCTAssertNotNil(inbox.lastError)
+        XCTAssertEqual(store.detail?.sets.count, 0)
+
+        // Closing Log so store.detail is nil must also refuse to start today for yesterday's summary.
+        store.close()
+        let insertedWhenClosed = await inbox.confirm(summary.id, today: todayModel, store: store)
+        XCTAssertEqual(insertedWhenClosed, 0)
+        XCTAssertEqual(inbox.pendingSummaries.map(\.id), [summary.id])
+        XCTAssertEqual(store.data?.sessions.count, 1)
+    }
+
+    @MainActor
+    func testConfirmTodaySummaryDoesNotAttachToYesterdaysOpenSession() async throws {
+        let yesterday = F.today.adding(days: -1)
+        let oldSession = SessionRecord(id: "s-yesterday", date: yesterday, blockID: "block-1", dayIndex: 0)
+        var data = F.data()
+        data.sessions = [oldSession]
+
+        let backend = FakeTrainingBackend(data: data)
+        backend.sessionDetails["s-yesterday"] = SessionDetail(
+            session: oldSession,
+            exercises: [
+                SessionExerciseRecord(
+                    id: "sx-old-bench",
+                    sessionID: "s-yesterday",
+                    slotID: "slot-bench",
+                    exerciseID: "ex-bench",
+                    position: 0,
+                    targetWeight: 60,
+                    targetUnit: .kg,
+                    targetReps: 8,
+                    targetSets: 3
+                ),
+            ]
+        )
+
+        let store = makeTrainingStore(backend)
+        await store.load()
+        await store.open("s-yesterday")
+        XCTAssertEqual(store.detail?.session.id, "s-yesterday")
+
+        let todayModel = TodayModel(store: store)
+        let inbox = WatchSessionInbox(fileURL: nil)
+        let summary = WatchSessionSummary(
+            id: "watch-today-vs-yesterday",
+            date: F.today,
+            dayIndex: 0,
+            dayName: "Upper A",
+            startedAt: F.now,
+            endedAt: F.now.addingTimeInterval(20 * 60),
+            completedSets: [
+                WatchCompletedSet(
+                    id: "00000000-0000-4000-8000-00000000f301",
+                    slotPosition: 0,
+                    slotID: "slot-bench",
+                    exerciseID: "ex-bench",
+                    exerciseName: "Bench press",
+                    setNumber: 1,
+                    weight: 62.5,
+                    unit: .kg,
+                    reps: 6,
+                    completedAt: F.now.addingTimeInterval(120)
+                ),
+            ],
+            workout: WorkoutSummary(durationMin: 20)
+        )
+
+        let receiveOutcome = await inbox.receive(summary, store: store)
+        XCTAssertEqual(receiveOutcome, .queuedForConfirmation)
+        XCTAssertEqual(store.detail?.session.id, "s-yesterday")
+        XCTAssertEqual(store.detail?.sets.count, 0)
+
+        let inserted = await inbox.confirm(summary.id, today: todayModel, store: store)
+        XCTAssertEqual(inserted, 1)
+        XCTAssertTrue(inbox.pendingSummaries.isEmpty)
+        XCTAssertEqual(store.detail?.session.date, F.today)
+        XCTAssertNotEqual(store.detail?.session.id, "s-yesterday")
+        XCTAssertEqual(store.detail?.sets.count, 1)
+    }
+
+    @MainActor
+    func testConfirmRespectsExplicitClosedSessionID() async throws {
+        let closedToday = SessionRecord(
+            id: "s-closed-target",
+            date: F.today,
+            blockID: "block-1",
+            dayIndex: 0,
+            kind: "training",
+            status: "done"
+        )
+        let otherOpenToday = SessionRecord(
+            id: "s-other-open",
+            date: F.today,
+            blockID: "block-1",
+            dayIndex: 0,
+            kind: "training",
+            status: "planned"
+        )
+        var data = F.data()
+        data.sessions = [closedToday, otherOpenToday]
+
+        let backend = FakeTrainingBackend(data: data)
+        backend.sessionDetails["s-other-open"] = SessionDetail(
+            session: otherOpenToday,
+            exercises: [
+                SessionExerciseRecord(
+                    id: "sx-other-bench",
+                    sessionID: "s-other-open",
+                    slotID: "slot-bench",
+                    exerciseID: "ex-bench",
+                    position: 0,
+                    targetWeight: 62.5,
+                    targetUnit: .kg,
+                    targetReps: 6,
+                    targetSets: 3
+                ),
+            ]
+        )
+
+        let store = makeTrainingStore(backend)
+        await store.load()
+        await store.open("s-other-open")
+        let todayModel = TodayModel(store: store)
+        let inbox = WatchSessionInbox(fileURL: nil)
+
+        let summary = WatchSessionSummary(
+            id: "watch-explicit-closed",
+            date: F.today,
+            dayIndex: 0,
+            dayName: "Upper A",
+            startedAt: F.now,
+            endedAt: F.now.addingTimeInterval(20 * 60),
+            completedSets: [
+                WatchCompletedSet(
+                    id: "00000000-0000-4000-8000-00000000f401",
+                    slotPosition: 0,
+                    slotID: "slot-bench",
+                    exerciseID: "ex-bench",
+                    exerciseName: "Bench press",
+                    setNumber: 1,
+                    weight: 62.5,
+                    unit: .kg,
+                    reps: 6,
+                    completedAt: F.now.addingTimeInterval(120)
+                ),
+            ],
+            workout: WorkoutSummary(durationMin: 20),
+            sessionID: "s-closed-target"
+        )
+
+        let receiveOutcome = await inbox.receive(summary, store: store)
+        XCTAssertEqual(receiveOutcome, .queuedForConfirmation)
+
+        let inserted = await inbox.confirm(summary.id, today: todayModel, store: store)
+        XCTAssertEqual(inserted, 0)
+        XCTAssertEqual(inbox.pendingSummaries.map(\.id), [summary.id])
+        XCTAssertNotNil(inbox.lastError)
+        XCTAssertEqual(store.detail?.sets.count, 0)
+    }
 }
