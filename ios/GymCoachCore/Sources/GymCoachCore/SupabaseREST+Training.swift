@@ -73,10 +73,35 @@ extension TableQuery {
 
     public static func weeklyVolume(weekStart: LocalDate) -> TableQuery {
         TableQuery("weekly_muscle_volume", [
-            ("select", "week_start,muscle,total_sets"),
+            ("select", "week_start,muscle,direct_sets,indirect_sets,total_sets"),
             ("week_start", "eq.\(weekStart)"),
         ])
     }
+
+    public static func liftHistory(exerciseID: String) -> TableQuery {
+        TableQuery("lift_history", [
+            ("select", "session_id,date,exercise_id,set_no,weight,unit,reps,partial"),
+            ("exercise_id", "eq.\(exerciseID)"),
+            ("order", "date.asc,set_no.asc"),
+        ])
+    }
+
+    public static let recentBodyMetrics = TableQuery("body_metrics", [
+        ("select", "id,date,weight,unit,notes"),
+        ("order", "date.desc"),
+        ("limit", "120"),
+    ])
+
+    public static let bodyTrend = TableQuery("body_trend", [
+        ("select", "week_start,avg_weight,unit,entries,rate_3w"),
+        ("order", "week_start.desc"),
+        ("limit", "26"),
+    ])
+
+    public static let trainingRate = TableQuery("training_rate", [
+        ("select", "per_week_4w"),
+        ("limit", "1"),
+    ])
 
     public static func sessionExercises(sessionID: String) -> TableQuery {
         TableQuery("session_exercises", [

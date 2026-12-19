@@ -38,6 +38,65 @@ struct StrengthWorkout: Hashable, Sendable {
     }
 }
 
+/// A read-only workout entry from Apple Health (strength or any other activity)
+/// shown in Workout History.
+struct HealthWorkout: Identifiable, Hashable, Sendable {
+    let id: UUID
+    let activityName: String
+    let symbolName: String
+    let isStrength: Bool
+    let start: Date
+    let end: Date
+    /// Excludes pauses, as HealthKit reports it.
+    let duration: TimeInterval
+    let activeKilocalories: Double?
+    let basalKilocalories: Double?
+    let avgHeartRate: Double?
+    let maxHeartRate: Double?
+    let sourceDevice: String?
+}
+
+enum HealthWorkoutActivity {
+    static func describe(_ type: HKWorkoutActivityType) -> (name: String, symbol: String, isStrength: Bool) {
+        switch type {
+        case .traditionalStrengthTraining:
+            return ("Traditional Strength", "figure.strengthtraining.traditional", true)
+        case .functionalStrengthTraining:
+            return ("Functional Strength", "figure.strengthtraining.functional", true)
+        case .running:
+            return ("Running", "figure.run", false)
+        case .cycling:
+            return ("Cycling", "figure.outdoor.cycle", false)
+        case .walking:
+            return ("Walking", "figure.walk", false)
+        case .hiking:
+            return ("Hiking", "figure.hiking", false)
+        case .highIntensityIntervalTraining:
+            return ("HIIT", "figure.highintensity.intervaltraining", false)
+        case .coreTraining:
+            return ("Core Training", "figure.core.training", false)
+        case .rowing:
+            return ("Rowing", "figure.rower", false)
+        case .swimming:
+            return ("Swimming", "figure.pool.swim", false)
+        case .yoga:
+            return ("Yoga", "figure.yoga", false)
+        case .pilates:
+            return ("Pilates", "figure.pilates", false)
+        case .elliptical:
+            return ("Elliptical", "figure.elliptical", false)
+        case .stairClimbing:
+            return ("Stair Climbing", "figure.stair.stepper", false)
+        case .mixedCardio:
+            return ("Mixed Cardio", "figure.mixed.cardio", false)
+        case .crossTraining:
+            return ("Cross Training", "figure.cross.training", false)
+        default:
+            return ("Workout", "figure.mixed.cardio", false)
+        }
+    }
+}
+
 protocol HealthSource: Sendable {
     var isAvailable: Bool { get }
     func requestAuthorization() async throws
@@ -47,6 +106,10 @@ protocol HealthSource: Sendable {
     func latestStrengthWorkout(since: Date) async throws -> StrengthWorkout?
     /// Strength workouts overlapping `[start, end]`, newest first.
     func strengthWorkouts(from start: Date, to end: Date) async throws -> [StrengthWorkout]
+    /// All workouts (strength and other activities) overlapping `[start, end]`, newest first.
+    func workouts(from start: Date, to end: Date) async throws -> [HealthWorkout]
+    /// Heart-rate samples recorded during `[start, end]`, oldest first.
+    func heartRates(from start: Date, to end: Date) async throws -> [HeartRateReading]
 }
 
 extension HealthSource {
@@ -54,6 +117,14 @@ extension HealthSource {
         guard let latest = try await latestStrengthWorkout(since: start),
               latest.start <= end else { return [] }
         return [latest]
+    }
+
+    func workouts(from start: Date, to end: Date) async throws -> [HealthWorkout] {
+        []
+    }
+
+    func heartRates(from start: Date, to end: Date) async throws -> [HeartRateReading] {
+        []
     }
 }
 
@@ -127,6 +198,55 @@ final class HealthKitSource: HealthSource, @unchecked Sendable {
         return built
     }
 
+    func workouts(from start: Date, to end: Date) async throws -> [HealthWorkout] {
+        let window = HKQuery.predicateForSamples(withStart: start, end: end, options: [])
+        let descriptor = HKSampleQueryDescriptor(
+            predicates: [.workout(window)],
+            sortDescriptors: [SortDescriptor(\.endDate, order: .reverse)],
+            limit: 200
+        )
+        let kcal = HKUnit.kilocalorie()
+        return try await descriptor.result(for: store).map { workout in
+            let info = HealthWorkoutActivity.describe(workout.workoutActivityType)
+            let active = workout.statistics(for: HKQuantityType(.activeEnergyBurned))?.sumQuantity()?.doubleValue(for: kcal)
+            let basal = workout.statistics(for: HKQuantityType(.basalEnergyBurned))?.sumQuantity()?.doubleValue(for: kcal)
+            let hrStats = workout.statistics(for: HKQuantityType(.heartRate))
+            let avgHR = hrStats?.averageQuantity()?.doubleValue(for: bpmUnit)
+            let maxHR = hrStats?.maximumQuantity()?.doubleValue(for: bpmUnit)
+            let deviceName = workout.device?.name?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let sourceName = workout.sourceRevision.source.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            let sourceDevice = (deviceName?.isEmpty == false ? deviceName : nil)
+                ?? (sourceName.isEmpty ? nil : sourceName)
+            return HealthWorkout(
+                id: workout.uuid,
+                activityName: info.name,
+                symbolName: info.symbol,
+                isStrength: info.isStrength,
+                start: workout.startDate,
+                end: workout.endDate,
+                duration: workout.duration,
+                activeKilocalories: active,
+                basalKilocalories: basal,
+                avgHeartRate: avgHR,
+                maxHeartRate: maxHR,
+                sourceDevice: sourceDevice
+            )
+        }
+    }
+
+    func heartRates(from start: Date, to end: Date) async throws -> [HeartRateReading] {
+        let descriptor = HKSampleQueryDescriptor(
+            predicates: [.quantitySample(
+                type: HKQuantityType(.heartRate),
+                predicate: HKQuery.predicateForSamples(withStart: start, end: end, options: .strictStartDate)
+            )],
+            sortDescriptors: [SortDescriptor(\.startDate)]
+        )
+        return try await descriptor.result(for: store).map {
+            HeartRateReading(date: $0.startDate, bpm: $0.quantity.doubleValue(for: bpmUnit))
+        }
+    }
+
     private static var strengthPredicate: NSPredicate {
         NSCompoundPredicate(orPredicateWithSubpredicates: [
             HKQuery.predicateForWorkouts(with: .traditionalStrengthTraining),
@@ -153,16 +273,7 @@ final class HealthKitSource: HealthSource, @unchecked Sendable {
     }
 
     private func heartRates(during workout: HKWorkout) async throws -> [HeartRateReading] {
-        let descriptor = HKSampleQueryDescriptor(
-            predicates: [.quantitySample(
-                type: HKQuantityType(.heartRate),
-                predicate: HKQuery.predicateForSamples(withStart: workout.startDate, end: workout.endDate, options: .strictStartDate)
-            )],
-            sortDescriptors: [SortDescriptor(\.startDate)]
-        )
-        return try await descriptor.result(for: store).map {
-            HeartRateReading(date: $0.startDate, bpm: $0.quantity.doubleValue(for: bpmUnit))
-        }
+        try await heartRates(from: workout.startDate, to: workout.endDate)
     }
 
     /// Only a rating related to this workout: one that merely falls inside its

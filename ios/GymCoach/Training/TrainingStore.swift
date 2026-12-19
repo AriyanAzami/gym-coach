@@ -37,6 +37,7 @@ final class TrainingStore {
     /// can cache what they derive from them.
     private(set) var revision = 0
     private(set) var currentUserID: String?
+    private(set) var liftHistory: [String: [LiftHistoryRow]] = [:]
 
     let engine: CoachEngine?
     let engineProblem: String?
@@ -176,6 +177,7 @@ final class TrainingStore {
             for write in queued { replayFinish(write, into: &fresh) }
 
             data = fresh
+            liftHistory = [:]
             phase = .loaded
             staleMessage = nil
             offersWebReload = false
@@ -221,6 +223,7 @@ final class TrainingStore {
                 detail = nil
                 detailMessage = nil
                 staleMessage = nil
+                liftHistory = [:]
                 phase = .failed(message)
                 revision += 1
             } else if data == nil {
@@ -274,6 +277,23 @@ final class TrainingStore {
         detailMessage = nil
         revision += 1
         saveSnapshot()
+    }
+
+    /// Loads per-set history for one lift, cached until the next full reload.
+    func loadLiftHistory(exerciseID: String, force: Bool = false) async throws -> [LiftHistoryRow] {
+        if !force, let cached = liftHistory[exerciseID] { return cached }
+        let rows = try await backend.loadLiftHistory(exerciseID: exerciseID)
+        liftHistory[exerciseID] = rows
+        return rows
+    }
+
+    /// Fetches a read-only session breakdown without changing the active open
+    /// workout in `detail`.
+    func fetchSessionDetail(_ session: SessionRecord) async throws -> SessionDetail {
+        var fresh = try await backend.loadSession(session)
+        let queued = ownedWrites(from: await outbox.all)
+        for write in queued { fresh.apply(write) }
+        return fresh
     }
 
     /// Lays a write over the local rows without queuing it.

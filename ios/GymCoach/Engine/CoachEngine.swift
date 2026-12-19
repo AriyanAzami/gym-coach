@@ -30,7 +30,8 @@ final class CoachEngine {
     /// rather than the screen failing later.
     static let requiredExports = [
         "toUnit", "incrementFor", "addIncrement", "restForSlot", "nextTarget",
-        "planForDay", "nextDayIndex", "sessionComplete", "checkinDue", "deloadDue", "volumeVsTarget",
+        "planForDay", "nextDayIndex", "sessionComplete", "checkinDue", "deloadDue",
+        "volumeVsTarget", "bodyStatus",
     ]
 
     private let context: JSContext

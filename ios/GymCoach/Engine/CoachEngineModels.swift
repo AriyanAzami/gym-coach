@@ -217,6 +217,27 @@ extension CoachEngine {
         var target: Double?
         var shortBy: Double?
     }
+
+    /// Output of `bodyStatus` in engine.js, evaluated against `rules.nutrition`.
+    struct BodyStatus: Codable, Hashable, Sendable {
+        var latestKg: Double
+        var latestWeekStart: LocalDate
+        var rateKgPerWeek: Double?
+        var rateWeekStart: LocalDate?
+        var bandKgPerWeek: [Double]?
+        var verdict: String
+        var proteinGPerDay: Int?
+
+        enum CodingKeys: String, CodingKey {
+            case verdict
+            case latestKg = "latest_kg"
+            case latestWeekStart = "latest_week_start"
+            case rateKgPerWeek = "rate_kg_per_week"
+            case rateWeekStart = "rate_week_start"
+            case bandKgPerWeek = "band_kg_per_week"
+            case proteinGPerDay = "protein_g_per_day"
+        }
+    }
 }
 
 // The typed surface Today and Log use. Names follow engine.js; `today` is always
@@ -268,6 +289,10 @@ extension CoachEngine {
     func volumeVsTarget(weeklyVolume: [WeeklyVolumeRow], rules: JSONValue) throws -> [VolumeRow] {
         try call("volumeVsTarget", VolumeArguments(weeklyVolume: weeklyVolume, rules: rules))
     }
+
+    func bodyStatus(bodyTrend: [BodyTrendRow], rules: JSONValue) throws -> BodyStatus? {
+        try call("bodyStatus", BodyStatusArguments(bodyTrend: bodyTrend, rules: rules))
+    }
 }
 
 // Property names are the engine's own parameter names. A nil optional is left
@@ -308,6 +333,11 @@ private struct CheckinArguments: Encodable {
 
 private struct VolumeArguments: Encodable {
     let weeklyVolume: [WeeklyVolumeRow]
+    let rules: JSONValue
+}
+
+private struct BodyStatusArguments: Encodable {
+    let bodyTrend: [BodyTrendRow]
     let rules: JSONValue
 }
 

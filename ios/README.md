@@ -4,14 +4,16 @@ Native iPhone and Apple Watch apps for Gym Coach.
 
 ## Layout
 
-- `GymCoach.xcodeproj` — Xcode project with targets `GymCoach` (iOS 26.0, iPhone only, for Liquid Glass), `GymCoachWatch` (watchOS 11.0, embedded in `GymCoach`), and `GymCoachTests`.
-- `GymCoach/` — iOS app sources, assets, and HealthKit entitlements.
+- `GymCoach.xcodeproj` — Xcode project with targets `GymCoach` (iOS 26.0, iPhone only, for Liquid Glass), `GymCoachWatch` (watchOS 11.0, embedded in `GymCoach`), `GymCoachWidgets` (iOS 26.0 WidgetKit/ActivityKit extension, embedded in `GymCoach`), and `GymCoachTests`.
+- `GymCoach/` — iOS app sources, assets, `Info.plist` (`NSSupportsLiveActivities`), and HealthKit entitlements.
   - `Design/` — colour tokens, numerals, spacing, haptics and the shared components. In Debug builds, ⋯ > Design gallery shows them all.
   - `Engine/` — `CoachEngine`, which runs `app/js/engine.js` in JavaScriptCore. The project references that file from `../app/js` and copies it into the bundle as a resource. Do not copy it into `ios/`.
+  - `Progress/` — native Progress, Body weight trend, and Apple Watch workout history views and analytics.
 - `../docs/ios-design.md` — the native app's design direction, screen map and build order.
 - `GymCoachWatch/` — watchOS app sources, assets, `Info.plist` (`WKBackgroundModes` for `workout-processing`), and HealthKit entitlements.
+- `GymCoachWidgets/` — iOS Widget Extension sources and `Info.plist` for the rest timer Live Activity and Dynamic Island.
 - `GymCoachTests/` — iOS unit tests hosted by `GymCoach`.
-- `GymCoachCore/` — Local Swift package linked into all three targets.
+- `GymCoachCore/` — Local Swift package linked into all four targets.
 - `Config/` — Shared `Base.xcconfig` and `Local.example.xcconfig`.
 
 ## Local Signing Configuration

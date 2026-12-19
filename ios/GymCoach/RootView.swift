@@ -13,6 +13,7 @@ final class AppModel {
     let training: TrainingStore
     let today: TodayModel
     let log: LogModel
+    let progress: ProgressModel
     private let network: NetworkWatcher
 
     init() {
@@ -21,6 +22,7 @@ final class AppModel {
         let tokenProvider: @MainActor () async throws -> SessionToken = { try await bridge.currentToken() }
         let makeREST: @MainActor (String) -> SupabaseREST = { SupabaseREST(config: AppConfig.supabase, accessToken: $0) }
         let router = AppRouter()
+        let healthSource = HealthKitSource()
         let training = TrainingStore(
             backend: SupabaseTrainingBackend(tokenProvider: tokenProvider, makeREST: makeREST),
             storageDirectory: TrainingStore.storageDirectory()
@@ -30,7 +32,13 @@ final class AppModel {
         self.router = router
         self.training = training
         today = TodayModel(store: training)
-        log = LogModel(store: training, alerts: NotificationRestAlerts(), health: HealthKitSource())
+        log = LogModel(
+            store: training,
+            alerts: NotificationRestAlerts(),
+            health: healthSource,
+            liveActivity: ActivityKitRestLiveActivityController()
+        )
+        progress = ProgressModel(store: training, health: healthSource)
         network = NetworkWatcher { training.flushSoon() }
         calendar = CalendarPlanModel(
             source: EventKitCalendarSource(),
@@ -44,7 +52,7 @@ final class AppModel {
             reloadWebApp: { web.reload() }
         )
         health = HealthSyncModel(
-            source: HealthKitSource(),
+            source: healthSource,
             tokenProvider: tokenProvider,
             makeREST: makeREST,
             webAppURL: AppConfig.webAppURL,
@@ -81,6 +89,10 @@ struct RootView: View {
                         model: app.today,
                         onBanner: { handle($0) },
                         onOpenWeb: { router.open($0) },
+                        onOpenVolume: {
+                            app.progress.section = .volume
+                            router.select(.progress)
+                        },
                         onReloadWeb: { app.web.reload() }
                     )
                     .toolbar { tools }
@@ -96,7 +108,16 @@ struct RootView: View {
                 webTab("Block")
             }
             Tab("Progress", systemImage: "chart.line.uptrend.xyaxis", value: AppTab.progress) {
-                webTab("Progress")
+                NavigationStack {
+                    ProgressScreenView(
+                        model: app.progress,
+                        onOpenSessionInLog: { sessionID in
+                            router.select(.log)
+                            Task { await app.log.open(sessionID, finishing: false) }
+                        }
+                    )
+                    .toolbar { tools }
+                }
             }
             Tab("Coach", systemImage: "text.bubble", value: AppTab.coach) {
                 webTab("Coach")

@@ -5,6 +5,7 @@ struct TodayView: View {
     let model: TodayModel
     let onBanner: (TodayBanner.Action) -> Void
     let onOpenWeb: (WebSection) -> Void
+    var onOpenVolume: (() -> Void)? = nil
     let onReloadWeb: () -> Void
     @State private var showingFailedWrites = false
 
@@ -89,7 +90,9 @@ struct TodayView: View {
                 .overlay(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).strokeBorder(Palette.line, lineWidth: 1))
             }
             if let volume = plan.volume {
-                Button { onOpenWeb(.progress) } label: {
+                Button {
+                    if let onOpenVolume { onOpenVolume() } else { onOpenWeb(.progress) }
+                } label: {
                     HStack {
                         Text("\(volume.onTarget) of \(volume.total) muscles on target this week")
                             .font(.subheadline.weight(.semibold))

@@ -36,17 +36,17 @@ rack** it is a quiet reading room for the plan, trends and the coach's writing.
 | Today | B | native |
 | Log | B | native |
 | Block | later | web view inside native navigation |
-| Progress (Lifts, Volume, Body, Calendar) | C | native; web view until then |
+| Progress (Lifts, Volume, Body, History) | C | native |
 | Coach (Coach, Journal) | later | web view |
 | Gear: Health, Settings, rules editor | later | web view; the rules editor keeps `rules-check.js` |
 
 There are five tabs: Today, Log, Block, Progress and Coach, so the iPhone never
-adds a More tab. The three web tabs share one web view, which moves into
-whichever web tab is on screen (and stays parked off-tab when Today or Log is
-visible). Injected CSS hides the web app's own bottom tab bar inside the web
-tabs without modifying `app/`. Picking a web tab presses that section's button
-in the web app's own nav, because the web app has no routes. Settings is in the
-⋯ menu and opens in the Coach tab.
+adds a More tab. The two web tabs (Block and Coach) share one web view, which
+moves into whichever web tab is on screen (and stays parked off-tab when Today,
+Log or Progress is visible). Injected CSS hides the web app's own bottom tab bar
+inside the web tabs without modifying `app/`. Picking a web tab presses that
+section's button in the web app's own nav, because the web app has no routes.
+Settings is in the ⋯ menu and opens in the Coach tab.
 
 The tab bar shrinks while scrolling on every tab except Log. The ⋯ menu keeps
 Plan from Calendar, Health sync, Settings and Reload. In Debug builds it also
@@ -78,11 +78,11 @@ workouts from that session's day and asks for confirmation when ambiguous.
    the first lift's plate moves into the Log card, with a heavy impact haptic.
    Under Reduce Motion the morph is a crossfade.
 2. **Rest follows you.** One `endsAt` drives the in-app clock, the Lock Screen
-   Live Activity and the Dynamic Island. At zero the phone gives a warning
-   haptic and a short chime, delivered as a time-sensitive notification. The
-   Lock Screen can log the next set at its target through an App Intent that
-   writes to the shared outbox. If that proves unreliable, this is the first
-   thing to cut.
+   Live Activity and the Dynamic Island (`GymCoachWidgets`, sharing
+   `RestActivityAttributes` via `GymCoachCore` with no App Group). At zero the
+   phone gives a warning haptic and a short chime, delivered as a time-sensitive
+   notification. Interactive Lock Screen buttons are omitted while signing on a
+   free personal team (no App Group).
 3. **"Next time", already.** When the last set of an exercise is logged, the app
    builds a lift state from this session's sets and calls `nextTarget`. The card
    collapses to "Next time 26 × 8 ↑" with a success haptic. The number comes
@@ -92,10 +92,14 @@ workouts from that session's day and asks for confirmation when ambiguous.
 
 - **Wave A (done):** this document, the design system, the design gallery, the
   engine host with parity tests, and iOS 26.0 as the minimum.
-- **Wave B:** native Today and Log, the session pill in the bottom accessory, the
-  Start morph, the Undo toast, and the outbox with ids made on the phone.
-- **Wave C:** the rest Live Activity and Dynamic Island; native Progress and
-  Body; workout history from Apple Watch workouts in Health.
+- **Wave B (done):** native Today and Log, the session pill in the bottom
+  accessory, the Start morph, the Undo toast, and the outbox with ids made on
+  the phone.
+- **Wave C (done):** the rest Live Activity and Dynamic Island (`GymCoachWidgets`);
+  native Progress (Lifts with top load and Epley e1RM, weekly hard sets vs rules
+  targets, Body with 7-day rolling smoothing + web OLS trend/average toggles);
+  read-only Apple Watch workout history (last 90 days) with plain heart-rate
+  chart (no invented HR zones) and same-day Gym Coach session link.
 - **Wave D:** a Watch app that starts today's session and walks through each
   exercise with its cues, a rest timer and haptics; Siri and an App Intent for
   "start today's session".

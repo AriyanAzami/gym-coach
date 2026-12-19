@@ -23,7 +23,7 @@ public struct WeightSample: Hashable, Sendable {
     }
 }
 
-public struct BodyMetricRow: Decodable, Hashable, Sendable {
+public struct BodyMetricRow: Codable, Hashable, Sendable {
     public let id: String?
     public let date: LocalDate
     public let weight: Double?

@@ -53,6 +53,7 @@ final class FakeTrainingBackend: TrainingBackend {
     var userID: String? = "00000000-0000-0000-0000-000000000001"
     var data: TrainingData
     var sessionDetails: [String: SessionDetail] = [:]
+    var liftHistoryByExercise: [String: [LiftHistoryRow]] = [:]
     var loadError: (any Error)?
     var online = true
     let server = FakeServer()
@@ -77,6 +78,11 @@ final class FakeTrainingBackend: TrainingBackend {
         return SessionDetail(session: session)
     }
 
+    func loadLiftHistory(exerciseID: String) async throws -> [LiftHistoryRow] {
+        guard online else { throw SupabaseError.transport("The Internet connection appears to be offline.") }
+        return liftHistoryByExercise[exerciseID] ?? []
+    }
+
     func writer() async throws -> TrainingWriter {
         guard online else { throw SupabaseError.transport("The Internet connection appears to be offline.") }
         let server = self.server
@@ -95,6 +101,20 @@ final class FakeRestAlerts: RestAlerts {
 
     func restCancelled() {
         cancelled += 1
+    }
+}
+
+@MainActor
+final class FakeRestLiveActivityController: RestLiveActivityControlling {
+    private(set) var started: [(sessionID: String, state: RestActivityAttributes.ContentState)] = []
+    private(set) var endedCount = 0
+
+    func startOrUpdate(sessionID: String, state: RestActivityAttributes.ContentState) {
+        started.append((sessionID: sessionID, state: state))
+    }
+
+    func end() {
+        endedCount += 1
     }
 }
 

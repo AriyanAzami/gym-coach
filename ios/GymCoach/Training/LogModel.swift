@@ -208,14 +208,21 @@ final class LogModel {
 
     private let alerts: any RestAlerts
     private let health: (any HealthSource)?
+    private let liveActivity: any RestLiveActivityControlling
     @ObservationIgnored private var restTask: Task<Void, Never>?
     @ObservationIgnored private var inFlightSetKeys: Set<String> = []
     @ObservationIgnored private var cache: (revision: Int, exercises: [LogExercise])?
 
-    init(store: TrainingStore, alerts: any RestAlerts, health: (any HealthSource)?) {
+    init(
+        store: TrainingStore,
+        alerts: any RestAlerts,
+        health: (any HealthSource)?,
+        liveActivity: any RestLiveActivityControlling = NoopRestLiveActivityController()
+    ) {
         self.store = store
         self.alerts = alerts
         self.health = health
+        self.liveActivity = liveActivity
     }
 
     var isSessionOpen: Bool {
@@ -369,6 +376,8 @@ final class LogModel {
         } else if existing == nil, let seconds = after?.restSeconds {
             startRest(seconds: seconds, after: before.name)
             startedRest = true
+        } else if existing == nil, rest != nil {
+            skipRest()
         }
         let message = existing == nil ? "Set \(setNumber) logged" : "Set \(setNumber) changed"
         undo = UndoAction(id: write.qid, message: message, write: write, revert: revert,
@@ -479,6 +488,7 @@ final class LogModel {
         restTask = nil
         rest = nil
         alerts.restCancelled()
+        liveActivity.end()
     }
 
     /// Reconciles the running rest timer against `endsAt`, e.g. when returning
@@ -496,9 +506,14 @@ final class LogModel {
     private func startRest(seconds: Int, after name: String) {
         restTask?.cancel()
         let endsAt = store.now().addingTimeInterval(TimeInterval(seconds))
-        rest = RestState(endsAt: endsAt, seconds: seconds, exerciseName: name)
-        let next = focused?.name
-        alerts.restStarted(endsAt: endsAt, title: "Rest over", body: next.map { "Next: \($0)" } ?? name)
+        let state = RestState(endsAt: endsAt, seconds: seconds, exerciseName: name)
+        rest = state
+        let next = focused
+        alerts.restStarted(endsAt: endsAt, title: "Rest over", body: next.map { "Next: \($0.name)" } ?? name)
+        if let sessionID = store.detail?.session.id,
+           let contentState = RestLiveActivityState.derive(rest: state, focused: next) {
+            liveActivity.startOrUpdate(sessionID: sessionID, state: contentState)
+        }
         scheduleRestTask(for: endsAt)
     }
 
@@ -521,6 +536,7 @@ final class LogModel {
             restFinishedCount += 1
         }
         alerts.restCancelled()
+        liveActivity.end()
     }
 
     private func nextTime(for sessionExerciseID: String) -> NextTimeNote? {

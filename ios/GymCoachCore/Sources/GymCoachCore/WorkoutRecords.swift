@@ -305,17 +305,29 @@ public struct WeeklyVolumeRow: Codable, Hashable, Sendable {
     public var weekStart: LocalDate
     public var muscle: String
     public var totalSets: Double
+    public var directSets: Double?
+    public var indirectSets: Double?
 
-    public init(weekStart: LocalDate, muscle: String, totalSets: Double) {
+    public init(
+        weekStart: LocalDate,
+        muscle: String,
+        totalSets: Double,
+        directSets: Double? = nil,
+        indirectSets: Double? = nil
+    ) {
         self.weekStart = weekStart
         self.muscle = muscle
         self.totalSets = totalSets
+        self.directSets = directSets
+        self.indirectSets = indirectSets
     }
 
     enum CodingKeys: String, CodingKey {
         case muscle
         case weekStart = "week_start"
         case totalSets = "total_sets"
+        case directSets = "direct_sets"
+        case indirectSets = "indirect_sets"
     }
 
     public init(from decoder: Decoder) throws {
@@ -323,6 +335,117 @@ public struct WeeklyVolumeRow: Codable, Hashable, Sendable {
         weekStart = try c.decode(LocalDate.self, forKey: .weekStart)
         muscle = try c.decode(String.self, forKey: .muscle)
         totalSets = try c.decodeNumericIfPresent(forKey: .totalSets) ?? 0
+        directSets = try c.decodeNumericIfPresent(forKey: .directSets)
+        indirectSets = try c.decodeNumericIfPresent(forKey: .indirectSets)
+    }
+}
+
+/// One logged set from the `lift_history` view, used to build per-lift trends.
+public struct LiftHistoryRow: Codable, Hashable, Sendable {
+    public var sessionID: String
+    public var date: LocalDate
+    public var exerciseID: String
+    public var setNo: Int
+    public var weight: Double?
+    public var unit: WeightUnit?
+    public var reps: Int?
+    public var partial: Bool
+
+    public init(
+        sessionID: String,
+        date: LocalDate,
+        exerciseID: String,
+        setNo: Int,
+        weight: Double?,
+        unit: WeightUnit?,
+        reps: Int?,
+        partial: Bool = false
+    ) {
+        self.sessionID = sessionID
+        self.date = date
+        self.exerciseID = exerciseID
+        self.setNo = setNo
+        self.weight = weight
+        self.unit = unit
+        self.reps = reps
+        self.partial = partial
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case date, weight, unit, reps, partial
+        case sessionID = "session_id"
+        case exerciseID = "exercise_id"
+        case setNo = "set_no"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        sessionID = try c.decode(String.self, forKey: .sessionID)
+        date = try c.decode(LocalDate.self, forKey: .date)
+        exerciseID = try c.decode(String.self, forKey: .exerciseID)
+        setNo = try c.decode(Int.self, forKey: .setNo)
+        weight = try c.decodeNumericIfPresent(forKey: .weight)
+        unit = try c.decodeIfPresent(WeightUnit.self, forKey: .unit)
+        reps = try c.decodeIfPresent(Int.self, forKey: .reps)
+        partial = try c.decodeIfPresent(Bool.self, forKey: .partial) ?? false
+    }
+}
+
+/// A `body_trend` view row: weekly average body weight and 3-week rate.
+/// Encodes with the view's column names, which `bodyStatus` in engine.js reads.
+public struct BodyTrendRow: Codable, Hashable, Sendable {
+    public var weekStart: LocalDate
+    public var avgWeight: Double?
+    public var unit: WeightUnit?
+    public var entries: Int?
+    public var rate3w: Double?
+
+    public init(
+        weekStart: LocalDate,
+        avgWeight: Double?,
+        unit: WeightUnit? = .kg,
+        entries: Int? = nil,
+        rate3w: Double? = nil
+    ) {
+        self.weekStart = weekStart
+        self.avgWeight = avgWeight
+        self.unit = unit
+        self.entries = entries
+        self.rate3w = rate3w
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case unit, entries
+        case weekStart = "week_start"
+        case avgWeight = "avg_weight"
+        case rate3w = "rate_3w"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        weekStart = try c.decode(LocalDate.self, forKey: .weekStart)
+        avgWeight = try c.decodeNumericIfPresent(forKey: .avgWeight)
+        unit = try c.decodeIfPresent(WeightUnit.self, forKey: .unit)
+        entries = try c.decodeIfPresent(Int.self, forKey: .entries)
+        rate3w = try c.decodeNumericIfPresent(forKey: .rate3w)
+    }
+}
+
+/// A `training_rate` view row: observed sessions per week over the last 4 weeks.
+public struct TrainingRateRow: Codable, Hashable, Sendable {
+    public var perWeek4w: Double?
+
+    public init(perWeek4w: Double? = nil) {
+        self.perWeek4w = perWeek4w
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case perWeek4w = "per_week_4w"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        perWeek4w = try c.decodeNumericIfPresent(forKey: .perWeek4w)
     }
 }
 

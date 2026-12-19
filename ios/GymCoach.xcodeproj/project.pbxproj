@@ -12,6 +12,8 @@
 		AA0000010000000000000003 /* GymCoachCore in Frameworks */ = {isa = PBXBuildFile; productRef = AF0000010000000000000003 /* GymCoachCore */; };
 		AA0000010000000000000004 /* GymCoachWatch.app in Embed Watch Content */ = {isa = PBXBuildFile; fileRef = A20000010000000000000002 /* GymCoachWatch.app */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		AA0000010000000000000005 /* engine.js in Resources */ = {isa = PBXBuildFile; fileRef = A20000010000000000000006 /* engine.js */; };
+		AA0000010000000000000006 /* GymCoachCore in Frameworks */ = {isa = PBXBuildFile; productRef = AF0000010000000000000004 /* GymCoachCore */; };
+		AA0000010000000000000007 /* GymCoachWidgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = A20000010000000000000007 /* GymCoachWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -29,6 +31,13 @@
 			remoteGlobalIDString = A50000010000000000000001;
 			remoteInfo = GymCoach;
 		};
+		AB0000010000000000000003 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = A00000010000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = A50000010000000000000004;
+			remoteInfo = GymCoachWidgets;
+		};
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -43,6 +52,17 @@
 			name = "Embed Watch Content";
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		A90000010000000000000002 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				AA0000010000000000000007 /* GymCoachWidgets.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
@@ -52,6 +72,7 @@
 		A20000010000000000000004 /* Base.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Base.xcconfig; sourceTree = "<group>"; };
 		A20000010000000000000005 /* Local.example.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Local.example.xcconfig; sourceTree = "<group>"; };
 		A20000010000000000000006 /* engine.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; name = engine.js; path = ../app/js/engine.js; sourceTree = SOURCE_ROOT; };
+		A20000010000000000000007 /* GymCoachWidgets.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = GymCoachWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -59,6 +80,7 @@
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			membershipExceptions = (
 				GymCoach.entitlements,
+				Info.plist,
 			);
 			target = A50000010000000000000001 /* GymCoach */;
 		};
@@ -69,6 +91,13 @@
 				Info.plist,
 			);
 			target = A50000010000000000000002 /* GymCoachWatch */;
+		};
+		A40000010000000000000003 /* Exceptions for "GymCoachWidgets" folder in "GymCoachWidgets" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = A50000010000000000000004 /* GymCoachWidgets */;
 		};
 /* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
@@ -106,6 +135,18 @@
 			path = GymCoachTests;
 			sourceTree = "<group>";
 		};
+		A30000010000000000000004 /* GymCoachWidgets */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				A40000010000000000000003 /* Exceptions for "GymCoachWidgets" folder in "GymCoachWidgets" target */,
+			);
+			explicitFileTypes = {
+			};
+			explicitFolders = (
+			);
+			path = GymCoachWidgets;
+			sourceTree = "<group>";
+		};
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -133,6 +174,14 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		A70000010000000000000004 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AA0000010000000000000006 /* GymCoachCore in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -142,6 +191,7 @@
 				A10000010000000000000002 /* Config */,
 				A30000010000000000000001 /* GymCoach */,
 				A30000010000000000000002 /* GymCoachWatch */,
+				A30000010000000000000004 /* GymCoachWidgets */,
 				A30000010000000000000003 /* GymCoachTests */,
 				A20000010000000000000006 /* engine.js */,
 				A10000010000000000000003 /* Products */,
@@ -162,6 +212,7 @@
 			children = (
 				A20000010000000000000001 /* GymCoach.app */,
 				A20000010000000000000002 /* GymCoachWatch.app */,
+				A20000010000000000000007 /* GymCoachWidgets.appex */,
 				A20000010000000000000003 /* GymCoachTests.xctest */,
 			);
 			name = Products;
@@ -178,11 +229,13 @@
 				A70000010000000000000001 /* Frameworks */,
 				A80000010000000000000001 /* Resources */,
 				A90000010000000000000001 /* Embed Watch Content */,
+				A90000010000000000000002 /* Embed Foundation Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
 				AC0000010000000000000001 /* PBXTargetDependency */,
+				AC0000010000000000000003 /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				A30000010000000000000001 /* GymCoach */,
@@ -242,6 +295,29 @@
 			productReference = A20000010000000000000003 /* GymCoachTests.xctest */;
 			productType = "com.apple.product-type.bundle.unit-test";
 		};
+		A50000010000000000000004 /* GymCoachWidgets */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = B10000010000000000000005 /* Build configuration list for PBXNativeTarget "GymCoachWidgets" */;
+			buildPhases = (
+				A60000010000000000000004 /* Sources */,
+				A70000010000000000000004 /* Frameworks */,
+				A80000010000000000000004 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				A30000010000000000000004 /* GymCoachWidgets */,
+			);
+			name = GymCoachWidgets;
+			packageProductDependencies = (
+				AF0000010000000000000004 /* GymCoachCore */,
+			);
+			productName = GymCoachWidgets;
+			productReference = A20000010000000000000007 /* GymCoachWidgets.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -261,6 +337,9 @@
 					A50000010000000000000003 = {
 						CreatedOnToolsVersion = 16.0;
 						TestTargetID = A50000010000000000000001;
+					};
+					A50000010000000000000004 = {
+						CreatedOnToolsVersion = 16.0;
 					};
 				};
 			};
@@ -283,6 +362,7 @@
 			targets = (
 				A50000010000000000000001 /* GymCoach */,
 				A50000010000000000000002 /* GymCoachWatch */,
+				A50000010000000000000004 /* GymCoachWidgets */,
 				A50000010000000000000003 /* GymCoachTests */,
 			);
 		};
@@ -305,6 +385,13 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		A80000010000000000000003 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A80000010000000000000004 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -335,6 +422,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		A60000010000000000000004 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -347,6 +441,11 @@
 			isa = PBXTargetDependency;
 			target = A50000010000000000000001 /* GymCoach */;
 			targetProxy = AB0000010000000000000002 /* PBXContainerItemProxy */;
+		};
+		AC0000010000000000000003 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = A50000010000000000000004 /* GymCoachWidgets */;
+			targetProxy = AB0000010000000000000003 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -479,9 +578,10 @@
 				CURRENT_PROJECT_VERSION = 1;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = GymCoach/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "Gym Coach";
 				INFOPLIST_KEY_NSCalendarsFullAccessUsageDescription = "Reads your calendar to propose training availability windows.";
-				INFOPLIST_KEY_NSHealthShareUsageDescription = "Reads body mass and workout data from Apple Health.";
+				INFOPLIST_KEY_NSHealthShareUsageDescription = "Reads body mass, heart rate, and Apple Watch workout history from Apple Health.";
 				INFOPLIST_KEY_NSHealthUpdateUsageDescription = "Saves workout data to Apple Health.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
@@ -515,9 +615,10 @@
 				CURRENT_PROJECT_VERSION = 1;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = GymCoach/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "Gym Coach";
 				INFOPLIST_KEY_NSCalendarsFullAccessUsageDescription = "Reads your calendar to propose training availability windows.";
-				INFOPLIST_KEY_NSHealthShareUsageDescription = "Reads body mass and workout data from Apple Health.";
+				INFOPLIST_KEY_NSHealthShareUsageDescription = "Reads body mass, heart rate, and Apple Watch workout history from Apple Health.";
 				INFOPLIST_KEY_NSHealthUpdateUsageDescription = "Saves workout data to Apple Health.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
@@ -660,6 +761,68 @@
 			};
 			name = Release;
 		};
+		B00000010000000000000009 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = A20000010000000000000004 /* Base.xcconfig */;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = GymCoachWidgets/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = "Gym Coach Widgets";
+				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(GYM_BUNDLE_PREFIX).widgets";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		B0000001000000000000000A /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = A20000010000000000000004 /* Base.xcconfig */;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = GymCoachWidgets/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = "Gym Coach Widgets";
+				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(GYM_BUNDLE_PREFIX).widgets";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -699,6 +862,15 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
+		B10000010000000000000005 /* Build configuration list for PBXNativeTarget "GymCoachWidgets" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				B00000010000000000000009 /* Debug */,
+				B0000001000000000000000A /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
 /* End XCConfigurationList section */
 
 /* Begin XCLocalSwiftPackageReference section */
@@ -720,6 +892,11 @@
 			productName = GymCoachCore;
 		};
 		AF0000010000000000000003 /* GymCoachCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AE0000010000000000000001 /* XCLocalSwiftPackageReference "GymCoachCore" */;
+			productName = GymCoachCore;
+		};
+		AF0000010000000000000004 /* GymCoachCore */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = AE0000010000000000000001 /* XCLocalSwiftPackageReference "GymCoachCore" */;
 			productName = GymCoachCore;

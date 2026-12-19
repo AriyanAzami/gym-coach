@@ -10,9 +10,8 @@ enum AppTab: Hashable {
     /// The web section a web tab opens on.
     var section: WebSection? {
         switch self {
-        case .today, .log: nil
+        case .today, .log, .progress: nil
         case .block: .block
-        case .progress: .progress
         case .coach: .coach
         }
     }
@@ -59,7 +58,7 @@ final class AppRouter {
 
     func open(_ section: WebSection) {
         tab = section.tab
-        request(section)
+        if section != .progress { request(section) }
     }
 
     /// Shows a web tab without moving the web app, for a page loaded directly.
