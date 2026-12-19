@@ -38,6 +38,9 @@ final class AppModel {
 enum Panel: String, Identifiable {
     case calendar
     case health
+    #if DEBUG
+    case gallery
+    #endif
 
     var id: String { rawValue }
 }
@@ -63,6 +66,9 @@ struct RootView: View {
                             Button("Health sync", systemImage: "heart.text.square") { panel = .health }
                             Divider()
                             Button("Reload", systemImage: "arrow.clockwise") { app.web.reload() }
+                            #if DEBUG
+                            Button("Design gallery", systemImage: "swatchpalette") { panel = .gallery }
+                            #endif
                         } label: {
                             Label("Tools", systemImage: "ellipsis.circle")
                         }
@@ -73,6 +79,9 @@ struct RootView: View {
             switch panel {
             case .calendar: CalendarPlanView(model: app.calendar)
             case .health: HealthSyncView(model: app.health)
+            #if DEBUG
+            case .gallery: DesignGallery()
+            #endif
             }
         }
     }

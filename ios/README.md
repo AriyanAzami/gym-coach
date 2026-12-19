@@ -4,8 +4,11 @@ Native iPhone and Apple Watch apps for Gym Coach.
 
 ## Layout
 
-- `GymCoach.xcodeproj` — Xcode project with targets `GymCoach` (iOS 18.0, iPhone only), `GymCoachWatch` (watchOS 11.0, embedded in `GymCoach`), and `GymCoachTests`.
+- `GymCoach.xcodeproj` — Xcode project with targets `GymCoach` (iOS 26.0, iPhone only, for Liquid Glass), `GymCoachWatch` (watchOS 11.0, embedded in `GymCoach`), and `GymCoachTests`.
 - `GymCoach/` — iOS app sources, assets, and HealthKit entitlements.
+  - `Design/` — colour tokens, numerals, spacing, haptics and the shared components. In Debug builds, ⋯ > Design gallery shows them all.
+  - `Engine/` — `CoachEngine`, which runs `app/js/engine.js` in JavaScriptCore. The project references that file from `../app/js` and copies it into the bundle as a resource. Do not copy it into `ios/`.
+- `../docs/ios-design.md` — the native app's design direction, screen map and build order.
 - `GymCoachWatch/` — watchOS app sources, assets, `Info.plist` (`WKBackgroundModes` for `workout-processing`), and HealthKit entitlements.
 - `GymCoachTests/` — iOS unit tests hosted by `GymCoach`.
 - `GymCoachCore/` — Local Swift package linked into all three targets.
