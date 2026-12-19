@@ -39,7 +39,9 @@ Cover, in this order:
 1. **Lifts.** What has moved and what has not since the current block started.
    Name the exercise and quote the numbers from `lift_state` and the logged
    sessions. Call out anything with a stall count at or past
-   `rules.stall.sessions_to_trigger`.
+   `rules.stall.sessions_to_trigger`. Judge fatigue from loads and reps.
+   `effort_1_10` is the Apple Watch's single post-workout "how did it feel"
+   rating, not per-set RPE: read it as a trend only.
 2. **Volume.** Weekly sets per muscle against `rules.volume.min_weekly_sets`, at
    the rate in `training_rate`, and against `adherence`: what the block promises
    a week against what was actually logged. Show the arithmetic. Say which

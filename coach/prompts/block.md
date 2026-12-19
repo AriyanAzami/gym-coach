@@ -67,9 +67,14 @@ owner's data gives a reason to depart from one.
    first, lagging or priority muscles early in the session, isolation later.
 5. **Stalls and fatigue.** Every lift at or past `rules.stall.sessions_to_trigger`
    in `lift_state` gets one of the interventions in `rules.stall.interventions`,
-   named in the rationale. If `rules.deload.triggers` are met, or effort is at
-   or near the top of the scale session after session while loads stall, say a
-   deload is due and size the block for it.
+   named in the rationale. If `rules.deload.triggers` are met, or loads and
+   reps stall across several lifts at once, say a deload is due and size the
+   block for it. `effort_1_10` is the Apple Watch's post-workout question "how
+   did this workout feel", one number for the whole session. It is not
+   per-set RPE or reps in reserve: never infer proximity to failure from it,
+   and do not call a deload on effort alone. Use it only as a trend next to the
+   logged loads and reps, and if a rule leans on it, say whether the logged
+   values make that rule useful.
 6. **Pain and flags.** A session with `pain` other than none, or an exercise
    with a `flag`, must change something in the block (swap, reduce, or move)
    or be explicitly declined with the logged reason. Sharp, radiating, worsening
