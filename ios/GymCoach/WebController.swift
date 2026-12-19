@@ -87,13 +87,23 @@ final class WebController {
         endLoading()
     }
 
+    /// A cancelled navigation is usually replaced by another one, so waiters
+    /// keep waiting for that one; only if nothing is loading any more are they
+    /// released, or they would wait forever.
     fileprivate func didFail(_ error: any Error) {
-        endLoading()
         let error = error as NSError
-        if error.domain == NSURLErrorDomain && error.code == NSURLErrorCancelled { return }
-        // 102 is WebKit's "frame load interrupted", raised when a navigation is cancelled by policy.
-        if error.domain == "WebKitErrorDomain" && error.code == 102 { return }
+        if Self.isCancellation(error) {
+            if !webView.isLoading { endLoading() }
+            return
+        }
+        endLoading()
         loadError = error.localizedDescription
+    }
+
+    private static func isCancellation(_ error: NSError) -> Bool {
+        if error.domain == NSURLErrorDomain && error.code == NSURLErrorCancelled { return true }
+        // 102 is WebKit's "frame load interrupted", raised when a navigation is cancelled by policy.
+        return error.domain == "WebKitErrorDomain" && error.code == 102
     }
 
     private func endLoading() {
@@ -113,11 +123,6 @@ extension WebController: WebSessionHost {
         if webView.isLoading { await waitForLoad() }
         let value = try await webView.callAsyncJavaScript("return \(expression);", contentWorld: .page)
         return value as? String
-    }
-
-    func reloadAndWait() async {
-        reload()
-        await waitForLoad()
     }
 }
 

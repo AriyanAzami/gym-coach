@@ -7,8 +7,13 @@ private struct FakeHealthSource: HealthSource {
     var unit: WeightUnit = .kg
     var readings: [BodyMassReading] = []
     var workout: StrengthWorkout?
+    let authorizations = Recorder<Bool>()
+    let workoutSearches = Recorder<Date>()
 
-    func requestAuthorization() async throws {}
+    func requestAuthorization() async throws {
+        await authorizations.record(true)
+    }
+
     func preferredWeightUnit() async throws -> WeightUnit { unit }
 
     func bodyMass(from start: Date, to end: Date) async throws -> [BodyMassReading] {
@@ -16,12 +21,14 @@ private struct FakeHealthSource: HealthSource {
     }
 
     func latestStrengthWorkout(since: Date) async throws -> StrengthWorkout? {
-        workout.flatMap { $0.end >= since ? $0 : nil }
+        await workoutSearches.record(since)
+        return workout.flatMap { $0.end >= since ? $0 : nil }
     }
 }
 
 private let now = TestData.at("2026-03-02T21:00:00Z")
 private let appURL = URL(string: "https://example.test/app/")!
+private let newYork = TimeZone(identifier: "America/New_York")!
 
 private func reading(_ iso: String, _ kilograms: Double) -> BodyMassReading {
     BodyMassReading(recordedAt: TestData.at(iso), kilograms: kilograms)
@@ -45,16 +52,20 @@ final class HealthSyncModelTests: XCTestCase {
     private func makeModel(
         source: FakeHealthSource,
         transport: RecordingTransport = RecordingTransport(),
-        opened: Box<[URL]> = Box([])
+        opened: Box<[URL]> = Box([]),
+        reloads: Box<Int> = Box(0),
+        tokenProvider: @escaping @MainActor () async throws -> SessionToken = { TestData.token() },
+        timeZone: TimeZone = TestData.utc
     ) -> HealthSyncModel {
         HealthSyncModel(
             source: source,
-            tokenProvider: { TestData.token() },
+            tokenProvider: tokenProvider,
             makeREST: { SupabaseREST(config: TestData.config, accessToken: $0, transport: transport) },
             webAppURL: appURL,
             openInWebView: { opened.value.append($0) },
+            reloadWebApp: { reloads.value += 1 },
             now: { now },
-            timeZone: TestData.utc
+            timeZone: timeZone
         )
     }
 
@@ -79,7 +90,7 @@ final class HealthSyncModelTests: XCTestCase {
     func testOnlyNewWeighInsAreInsertedAndDisagreementsAreLeftAlone() async throws {
         let existing = #"[{"id":"b1","date":"2026-02-28","weight":82.0,"unit":"kg","notes":null},{"id":"b2","date":"2026-03-01","weight":80.0,"unit":"kg","notes":null}]"#
         let inserted = #"[{"id":"b3","date":"2026-03-02","weight":79.8,"unit":"kg","notes":null}]"#
-        let transport = RecordingTransport([TestData.json(existing), TestData.json(inserted, status: 201)])
+        let transport = RecordingTransport([TestData.json(existing), TestData.json(existing), TestData.json(inserted, status: 201)])
         let source = FakeHealthSource(unit: .kg, readings: [
             reading("2026-02-20T07:00:00Z", 85.0),
             reading("2026-02-28T07:00:00Z", 81.0),
@@ -87,11 +98,13 @@ final class HealthSyncModelTests: XCTestCase {
             reading("2026-03-02T07:00:00Z", 79.6),
             reading("2026-03-02T20:00:00Z", 79.8),
         ])
-        let model = makeModel(source: source, transport: transport)
+        let reloads = Box(0)
+        let model = makeModel(source: source, transport: transport, reloads: reloads)
         model.days = 7
 
         await model.checkWeighIns()
         XCTAssertNil(model.message)
+        XCTAssertNil(model.errorMessage)
         let plan = try XCTUnwrap(model.plan)
         XCTAssertEqual(plan.add.map(\.date), [TestData.day("2026-03-02")])
         XCTAssertEqual(plan.add.map(\.value), [79.8])
@@ -99,20 +112,24 @@ final class HealthSyncModelTests: XCTestCase {
         XCTAssertEqual(plan.disagree.map(\.date), [TestData.day("2026-02-28")])
         XCTAssertEqual(plan.disagree.first?.stored, 82)
         XCTAssertEqual(plan.disagree.first?.read, 81)
+        XCTAssertEqual(plan.differentUnit, [])
 
         await model.saveNewWeighIns()
         XCTAssertEqual(model.message, "Saved 1 weigh-in.")
         XCTAssertNil(model.plan)
+        XCTAssertEqual(reloads.value, 1)
 
         let requests = await transport.requests
-        XCTAssertEqual(requests.map(\.method), ["GET", "POST"])
-        XCTAssertEqual(TestData.query(requests[0]), [
+        XCTAssertEqual(requests.map(\.method), ["GET", "GET", "POST"])
+        let range = [
             "select=id,date,weight,unit,notes",
             "date=gte.2026-02-24",
             "date=lte.2026-03-02",
             "order=date.asc",
-        ])
-        let rows = try TestData.bodyRows(requests[1])
+        ]
+        XCTAssertEqual(TestData.query(requests[0]), range)
+        XCTAssertEqual(TestData.query(requests[1]), range)
+        let rows = try TestData.bodyRows(requests[2])
         XCTAssertEqual(rows.count, 1)
         XCTAssertEqual(rows.first?["date"] as? String, "2026-03-02")
         XCTAssertEqual(try XCTUnwrap(rows.first?["weight"] as? Double), 79.8, accuracy: 0.000_1)
@@ -120,8 +137,38 @@ final class HealthSyncModelTests: XCTestCase {
     }
 
     @MainActor
+    func testSaveSkipsADateLoggedBetweenCheckAndSave() async throws {
+        let loggedMeanwhile = #"[{"id":"b9","date":"2026-03-01","weight":80.4,"unit":"kg","notes":null}]"#
+        let inserted = #"[{"id":"b10","date":"2026-03-02","weight":80.1,"unit":"kg","notes":null}]"#
+        let transport = RecordingTransport([TestData.json("[]"), TestData.json(loggedMeanwhile), TestData.json(inserted, status: 201)])
+        let reloads = Box(0)
+        let model = makeModel(
+            source: FakeHealthSource(readings: [reading("2026-03-01T07:00:00Z", 80.4), reading("2026-03-02T07:00:00Z", 80.1)]),
+            transport: transport,
+            reloads: reloads
+        )
+        model.days = 7
+
+        await model.checkWeighIns()
+        XCTAssertEqual(model.plan?.add.map(\.date), [TestData.day("2026-03-01"), TestData.day("2026-03-02")])
+
+        await model.saveNewWeighIns()
+        XCTAssertEqual(model.message, "Saved 1 weigh-in. 1 skipped because it was logged meanwhile.")
+        XCTAssertNil(model.plan)
+        XCTAssertEqual(reloads.value, 1)
+
+        let requests = await transport.requests
+        XCTAssertEqual(requests.map(\.method), ["GET", "GET", "POST"])
+        XCTAssertEqual(try TestData.bodyRows(requests[2]).map { $0["date"] as? String }, ["2026-03-02"])
+
+        await model.saveNewWeighIns()
+        let afterSecondTap = await transport.requests.count
+        XCTAssertEqual(afterSecondTap, 3)
+    }
+
+    @MainActor
     func testWeighInsAreSentInPoundsWhenHealthPrefersPounds() async throws {
-        let transport = RecordingTransport([TestData.json("[]"), TestData.json("[]", status: 201)])
+        let transport = RecordingTransport([TestData.json("[]"), TestData.json("[]"), TestData.json("[]", status: 201)])
         let model = makeModel(source: FakeHealthSource(unit: .lb, readings: [reading("2026-03-02T07:00:00Z", 80)]), transport: transport)
 
         await model.checkWeighIns()
@@ -129,7 +176,7 @@ final class HealthSyncModelTests: XCTestCase {
         await model.saveNewWeighIns()
 
         let requests = await transport.requests
-        let rows = try TestData.bodyRows(requests[1])
+        let rows = try TestData.bodyRows(requests[2])
         XCTAssertEqual(rows.first?["unit"] as? String, "lb")
         XCTAssertEqual(try XCTUnwrap(rows.first?["weight"] as? Double), 176.37, accuracy: 0.000_1)
     }
@@ -147,6 +194,91 @@ final class HealthSyncModelTests: XCTestCase {
 
         let methods = await transport.requests.map(\.method)
         XCTAssertEqual(methods, ["GET"])
+    }
+
+    @MainActor
+    func testADateLoggedInAnotherUnitIsGroupedApartAndNeverWritten() async throws {
+        let existing = #"[{"id":"b1","date":"2026-02-28","weight":80.0,"unit":"kg","notes":null},{"id":"b2","date":"2026-03-01","weight":177.2,"unit":"lb","notes":null}]"#
+        let transport = RecordingTransport([TestData.json(existing), TestData.json(existing), TestData.json("[]", status: 201)])
+        let model = makeModel(
+            source: FakeHealthSource(unit: .kg, readings: [
+                reading("2026-02-28T07:00:00Z", 80.0),
+                reading("2026-03-01T07:00:00Z", 80.3),
+                reading("2026-03-02T07:00:00Z", 80.1),
+            ]),
+            transport: transport
+        )
+        model.days = 7
+
+        await model.checkWeighIns()
+        let plan = try XCTUnwrap(model.plan)
+        XCTAssertEqual(plan.add.map(\.date), [TestData.day("2026-03-02")])
+        XCTAssertEqual(plan.alreadyLogged.map(\.date), [TestData.day("2026-02-28")])
+        XCTAssertEqual(plan.disagree, [])
+        XCTAssertEqual(plan.differentUnit, [
+            UnitMismatch(date: TestData.day("2026-03-01"), stored: 177.2, storedUnit: .lb, read: 80.3, readUnit: .kg),
+        ])
+
+        await model.saveNewWeighIns()
+        let requests = await transport.requests
+        XCTAssertEqual(try TestData.bodyRows(requests[2]).map { $0["date"] as? String }, ["2026-03-02"])
+    }
+
+    func testAStoredRowWithNoUnitCountsAsLogged() {
+        let day = TestData.day("2026-03-01")
+        let review = WeighInReview(
+            range: day...day,
+            read: [WeightSample(date: day, value: 80.3, unit: .kg, recordedAt: TestData.at("2026-03-01T07:00:00Z"))],
+            existing: [BodyMetricRow(date: day, weight: nil, unit: nil)]
+        )
+        XCTAssertEqual(review.alreadyLogged.map(\.date), [day])
+        XCTAssertEqual(review.differentUnit, [])
+    }
+
+    @MainActor
+    func testHealthAccessIsRequestedOnceBeforeTheFirstRead() async {
+        let source = FakeHealthSource(readings: [reading("2026-03-02T07:00:00Z", 80)])
+        let model = makeModel(source: source, transport: RecordingTransport([TestData.json("[]"), TestData.json("[]")]))
+
+        await model.checkWeighIns()
+        await model.findLatestWorkout()
+        await model.checkWeighIns()
+
+        let requests = await source.authorizations.values
+        XCTAssertEqual(requests.count, 1)
+    }
+
+    @MainActor
+    func testNoWeighInsSaysHealthAccessMayBeOff() async {
+        let model = makeModel(source: FakeHealthSource(), transport: RecordingTransport([TestData.json("[]")]))
+
+        await model.checkWeighIns()
+        XCTAssertTrue(model.mayLackHealthAccess)
+        XCTAssertEqual(model.message?.contains("Health access for Gym Coach may be off"), true)
+        XCTAssertNil(model.errorMessage)
+    }
+
+    @MainActor
+    func testExpiredSessionOffersAReloadTheOwnerTaps() async {
+        let reloads = Box(0)
+        let transport = RecordingTransport()
+        let model = makeModel(
+            source: FakeHealthSource(readings: [reading("2026-03-02T07:00:00Z", 80)]),
+            transport: transport,
+            reloads: reloads,
+            tokenProvider: { throw SessionBridgeError.sessionExpired }
+        )
+
+        await model.checkWeighIns()
+        XCTAssertEqual(model.errorMessage, SessionBridgeError.sessionExpired.localizedDescription)
+        XCTAssertTrue(model.offersWebReload)
+        XCTAssertEqual(reloads.value, 0)
+
+        model.reloadWebApp()
+        XCTAssertEqual(reloads.value, 1)
+        XCTAssertFalse(model.offersWebReload)
+        let count = await transport.requests.count
+        XCTAssertEqual(count, 0)
     }
 
     func testWorkoutSummaryFromSamples() {
@@ -172,7 +304,7 @@ final class HealthSyncModelTests: XCTestCase {
 
         await model.findLatestWorkout()
         XCTAssertNotNil(model.workout)
-        model.sendToFinishSession()
+        XCTAssertTrue(model.sendToFinishSession())
 
         XCTAssertEqual(opened.value.count, 1)
         let url = try XCTUnwrap(opened.value.first)
@@ -191,14 +323,34 @@ final class HealthSyncModelTests: XCTestCase {
     }
 
     @MainActor
-    func testWorkoutOlderThanADayIsNotOffered() async {
+    func testWorkoutSearchStartsAtLocalMidnightYesterday() async {
+        let source = FakeHealthSource()
+        let model = makeModel(source: source, timeZone: newYork)
+
+        XCTAssertEqual(model.workoutSearchStart, TestData.at("2026-03-01T05:00:00Z"))
+        await model.findLatestWorkout()
+        let searches = await source.workoutSearches.values
+        XCTAssertEqual(searches, [TestData.at("2026-03-01T05:00:00Z")])
+    }
+
+    @MainActor
+    func testWorkoutYesterdayMorningIsOfferedThoughOlderThanADay() async {
+        let model = makeModel(source: FakeHealthSource(workout: workout(endingAt: TestData.at("2026-03-01T08:00:00Z"))))
+
+        await model.findLatestWorkout()
+        XCTAssertEqual(model.workout?.end, TestData.at("2026-03-01T08:00:00Z"))
+    }
+
+    @MainActor
+    func testWorkoutBeforeYesterdayIsNotOffered() async {
         let opened = Box<[URL]>([])
-        let model = makeModel(source: FakeHealthSource(workout: workout(endingAt: TestData.at("2026-03-01T08:00:00Z"))), opened: opened)
+        let model = makeModel(source: FakeHealthSource(workout: workout(endingAt: TestData.at("2026-02-28T22:00:00Z"))), opened: opened)
 
         await model.findLatestWorkout()
         XCTAssertNil(model.workout)
         XCTAssertTrue(model.hasSearchedWorkout)
-        model.sendToFinishSession()
+        XCTAssertTrue(model.mayLackHealthAccess)
+        XCTAssertFalse(model.sendToFinishSession())
         XCTAssertEqual(opened.value, [])
     }
 }

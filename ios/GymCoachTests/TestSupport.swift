@@ -16,6 +16,14 @@ actor RecordingTransport: HTTPTransport {
     }
 }
 
+actor Recorder<Value: Sendable> {
+    private(set) var values: [Value] = []
+
+    func record(_ value: Value) {
+        values.append(value)
+    }
+}
+
 @MainActor
 final class Box<Value> {
     var value: Value

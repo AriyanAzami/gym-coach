@@ -21,14 +21,16 @@ final class AppModel {
             defaults: .standard,
             tokenProvider: tokenProvider,
             makeREST: makeREST,
-            onSaved: { web.reload() }
+            onSaved: { web.reload() },
+            reloadWebApp: { web.reload() }
         )
         health = HealthSyncModel(
             source: HealthKitSource(),
             tokenProvider: tokenProvider,
             makeREST: makeREST,
             webAppURL: AppConfig.webAppURL,
-            openInWebView: { web.load($0) }
+            openInWebView: { web.load($0) },
+            reloadWebApp: { web.reload() }
         )
     }
 }

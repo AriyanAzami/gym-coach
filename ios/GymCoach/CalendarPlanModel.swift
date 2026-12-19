@@ -77,7 +77,9 @@ final class CalendarPlanModel {
     private(set) var hasSearched = false
     private(set) var isWorking = false
     private(set) var message: String? = nil
+    private(set) var offersWebReload = false
     private(set) var savedCount: Int? = nil
+    private var searchedRange: ClosedRange<LocalDate>? = nil
 
     let timeZone: TimeZone
     private let source: any CalendarSource
@@ -86,6 +88,7 @@ final class CalendarPlanModel {
     private let makeREST: @MainActor (String) -> SupabaseREST
     private let now: @Sendable () -> Date
     private let onSaved: @MainActor () -> Void
+    private let reloadWeb: @MainActor () -> Void
 
     init(
         source: any CalendarSource,
@@ -94,7 +97,8 @@ final class CalendarPlanModel {
         makeREST: @escaping @MainActor (String) -> SupabaseREST,
         now: @escaping @Sendable () -> Date = { Date() },
         timeZone: TimeZone = .current,
-        onSaved: @escaping @MainActor () -> Void = {}
+        onSaved: @escaping @MainActor () -> Void = {},
+        reloadWebApp: @escaping @MainActor () -> Void = {}
     ) {
         self.source = source
         self.defaults = defaults
@@ -103,6 +107,7 @@ final class CalendarPlanModel {
         self.now = now
         self.timeZone = timeZone
         self.onSaved = onSaved
+        self.reloadWeb = reloadWebApp
 
         selectedCalendarIDs = Set(defaults.stringArray(forKey: Keys.calendarIDs) ?? [])
         let storedWeeks = defaults.integer(forKey: Keys.weeksAhead)
@@ -120,11 +125,35 @@ final class CalendarPlanModel {
 
     var canSave: Bool {
         let selected = rows.filter(\.isSelected)
-        return !isWorking && !selected.isEmpty && selected.allSatisfy { $0.problem == nil }
+        return !isWorking && !selected.isEmpty && selected.allSatisfy { problem(for: $0) == nil }
+    }
+
+    /// Why Save is off, when the owner has chosen rows that cannot be saved.
+    var saveBlockedReason: String? {
+        let blocked = rows.filter { $0.isSelected && problem(for: $0) != nil }.count
+        switch blocked {
+        case 0: return nil
+        case 1: return "Save is off: 1 selected window needs attention. Fix it or leave it unselected."
+        default: return "Save is off: \(blocked) selected windows need attention. Fix them or leave them unselected."
+        }
     }
 
     func overlapping(_ row: ProposalRow) -> [AvailabilityRow] {
         existing.filter { $0.startsOn <= row.window.endsOn && row.window.startsOn <= $0.endsOn }
+    }
+
+    /// Why this row cannot be saved, including overlap with a saved window.
+    func problem(for row: ProposalRow) -> String? {
+        if !overlapping(row).isEmpty {
+            return "Overlaps a window already saved. Change the dates or leave it unselected."
+        }
+        return row.problem
+    }
+
+    func reloadWebApp() {
+        offersWebReload = false
+        message = nil
+        reloadWeb()
     }
 
     func start() async {
@@ -166,12 +195,14 @@ final class CalendarPlanModel {
     }
 
     /// Reads the calendar, proposes windows and loads the windows already saved
-    /// over the same dates. A proposal that overlaps one starts unselected.
+    /// over the same dates. A proposal that overlaps one starts unselected; a
+    /// busy week starts selected so its missing cap is shown, not overlooked.
     func findWindows() async {
         guard access == .granted else { return }
         isWorking = true
         defer { isWorking = false }
         message = nil
+        offersWebReload = false
         savedCount = nil
 
         let today = LocalDate(now(), timeZone: timeZone)
@@ -192,7 +223,8 @@ final class CalendarPlanModel {
             )
             let token = try await tokenProvider()
             existing = try await makeREST(token.accessToken).availability(overlapping: today...lastDay)
-            rows = proposals.map { ProposalRow(window: $0, isSelected: $0.kind == .noTraining) }
+            searchedRange = today...lastDay
+            rows = proposals.map { ProposalRow(window: $0, isSelected: true) }
             for index in rows.indices where !overlapping(rows[index]).isEmpty {
                 rows[index].isSelected = false
             }
@@ -200,29 +232,62 @@ final class CalendarPlanModel {
         } catch {
             rows = []
             existing = []
-            message = ErrorText.message(for: error)
+            searchedRange = nil
+            show(error)
         }
     }
 
     /// The only place this screen writes, and only on the owner's Save tap.
+    /// Saved windows are read again first, so a window saved meanwhile (on the
+    /// web app, or by a second tap) refuses the rows it overlaps.
     func saveSelected() async {
         guard canSave else { return }
         isWorking = true
         defer { isWorking = false }
         message = nil
+        offersWebReload = false
+        savedCount = nil
 
         let chosen = rows.filter(\.isSelected)
         do {
-            let inserts = try chosen.map { try $0.insert() }
             let token = try await tokenProvider()
-            let saved = try await makeREST(token.accessToken).insertAvailability(inserts)
-            let savedIDs = Set(chosen.map(\.id))
+            let rest = makeREST(token.accessToken)
+            existing = try await rest.availability(overlapping: recheckRange(for: chosen))
+
+            let accepted = chosen.filter { overlapping($0).isEmpty }
+            let refused = chosen.count - accepted.count
+            let inserts = try accepted.map { try $0.insert() }
+            let saved = try await rest.insertAvailability(inserts)
+            let savedIDs = Set(accepted.map(\.id))
             rows.removeAll { savedIDs.contains($0.id) }
             existing += saved
-            savedCount = inserts.count
-            onSaved()
+            if !inserts.isEmpty {
+                savedCount = inserts.count
+                onSaved()
+            }
+            if refused > 0 {
+                message = refused == 1
+                    ? "1 window was not saved: it overlaps a window saved meanwhile."
+                    : "\(refused) windows were not saved: they overlap windows saved meanwhile."
+            }
         } catch {
-            message = ErrorText.message(for: error)
+            show(error)
         }
+    }
+
+    /// The searched dates plus any a row was edited out to.
+    private func recheckRange(for chosen: [ProposalRow]) -> ClosedRange<LocalDate> {
+        var lower = chosen.map(\.window.startsOn).min() ?? LocalDate(now(), timeZone: timeZone)
+        var upper = chosen.map(\.window.endsOn).max() ?? lower
+        if let searchedRange {
+            lower = min(lower, searchedRange.lowerBound)
+            upper = max(upper, searchedRange.upperBound)
+        }
+        return lower...max(lower, upper)
+    }
+
+    private func show(_ error: any Error) {
+        message = ErrorText.message(for: error)
+        offersWebReload = ErrorText.offersWebReload(error)
     }
 }

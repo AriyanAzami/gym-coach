@@ -3,10 +3,12 @@ import GymCoachCore
 
 enum SessionBridgeError: LocalizedError, Hashable, Sendable {
     case signedOut
+    case sessionExpired
 
     var errorDescription: String? {
         switch self {
         case .signedOut: "Sign in on the web app first."
+        case .sessionExpired: "Your sign-in has expired. Open the web app and wait a moment for it to refresh, then try again."
         }
     }
 }
@@ -15,8 +17,6 @@ enum SessionBridgeError: LocalizedError, Hashable, Sendable {
 protocol WebSessionHost: AnyObject {
     /// The result of a JavaScript expression when it is a string, nil otherwise.
     func evaluateString(_ expression: String) async throws -> String?
-    /// Reloads the page and returns once it has finished or failed loading.
-    func reloadAndWait() async
 }
 
 /// Borrows the session supabase-js keeps in the web view's localStorage rather
@@ -31,36 +31,41 @@ final class SessionBridge {
     private let host: any WebSessionHost
     private let config: SupabaseConfig
     private let now: @Sendable () -> Date
-    private let refreshPolls: Int
+    private let refreshTimeout: Duration
     private let pollInterval: Duration
+    private let sleep: @MainActor (Duration) async throws -> Void
 
     init(
         host: any WebSessionHost,
         config: SupabaseConfig = AppConfig.supabase,
         now: @escaping @Sendable () -> Date = { Date() },
-        refreshPolls: Int = 10,
-        pollInterval: Duration = .milliseconds(500)
+        refreshTimeout: Duration = .seconds(20),
+        pollInterval: Duration = .milliseconds(500),
+        sleep: @escaping @MainActor (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     ) {
         self.host = host
         self.config = config
         self.now = now
-        self.refreshPolls = max(1, refreshPolls)
+        self.refreshTimeout = refreshTimeout
         self.pollInterval = pollInterval
+        self.sleep = sleep
     }
 
-    /// An expired session gets one page reload, which makes supabase-js refresh
-    /// it; the refresh is a network call that can finish after the load does,
-    /// so storage is polled for a while afterwards.
+    /// supabase-js refreshes an expiring session by itself while the page is
+    /// open, so an expired one is waited on, never forced by reloading the
+    /// page: a reload would drop whatever the owner has typed into it.
     func currentToken() async throws -> SessionToken {
         guard let stored = try await storedToken() else { throw SessionBridgeError.signedOut }
         if isUsable(stored) { return stored }
 
-        await host.reloadAndWait()
-        for attempt in 0..<refreshPolls {
-            if attempt > 0 { try await Task.sleep(for: pollInterval) }
-            if let token = try await storedToken(), isUsable(token) { return token }
+        var waited: Duration = .zero
+        while waited < refreshTimeout {
+            try await sleep(pollInterval)
+            waited += pollInterval
+            guard let token = try await storedToken() else { throw SessionBridgeError.signedOut }
+            if isUsable(token) { return token }
         }
-        throw SessionBridgeError.signedOut
+        throw SessionBridgeError.sessionExpired
     }
 
     private func storedToken() async throws -> SessionToken? {

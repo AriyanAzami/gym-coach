@@ -43,11 +43,13 @@ protocol HealthSource: Sendable {
     func requestAuthorization() async throws
     func preferredWeightUnit() async throws -> WeightUnit
     func bodyMass(from start: Date, to end: Date) async throws -> [BodyMassReading]
+    /// The most recent strength workout that ends at or after `since`.
     func latestStrengthWorkout(since: Date) async throws -> StrengthWorkout?
 }
 
-/// HKHealthStore is safe to use from any thread, which is what makes the
-/// unchecked conformance safe.
+/// HKHealthStore is documented as safe to use from any thread, and it and the
+/// unit are the only state, both immutable; that is what makes the unchecked
+/// conformance safe.
 final class HealthKitSource: HealthSource, @unchecked Sendable {
     private let store = HKHealthStore()
     private let bpmUnit = HKUnit.count().unitDivided(by: .minute())
@@ -129,20 +131,16 @@ final class HealthKitSource: HealthSource, @unchecked Sendable {
         }
     }
 
-    /// The rating related to the workout, or failing that one recorded over its interval.
+    /// Only a rating related to this workout: one that merely falls inside its
+    /// interval may belong to another activity.
     private func effortScore(for workout: HKWorkout) async -> Double? {
         let related = HKQuery.predicateForWorkoutEffortSamplesRelated(workout: workout, activity: nil)
-        let overlapping = HKQuery.predicateForSamples(withStart: workout.startDate, end: workout.endDate, options: [])
-        for predicate in [related, overlapping] {
-            let descriptor = HKSampleQueryDescriptor(
-                predicates: [.quantitySample(type: HKQuantityType(.workoutEffortScore), predicate: predicate)],
-                sortDescriptors: [SortDescriptor(\.endDate, order: .reverse)],
-                limit: 1
-            )
-            if let sample = try? await descriptor.result(for: store).first {
-                return sample.quantity.doubleValue(for: .appleEffortScore())
-            }
-        }
-        return nil
+        let descriptor = HKSampleQueryDescriptor(
+            predicates: [.quantitySample(type: HKQuantityType(.workoutEffortScore), predicate: related)],
+            sortDescriptors: [SortDescriptor(\.endDate, order: .reverse)],
+            limit: 1
+        )
+        let sample = try? await descriptor.result(for: store).first
+        return sample?.quantity.doubleValue(for: .appleEffortScore())
     }
 }

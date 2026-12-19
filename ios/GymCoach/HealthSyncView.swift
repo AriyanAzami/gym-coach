@@ -1,9 +1,11 @@
 import GymCoachCore
 import SwiftUI
+import UIKit
 
 struct HealthSyncView: View {
     @Bindable var model: HealthSyncModel
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
 
     var body: some View {
         NavigationStack {
@@ -20,7 +22,22 @@ struct HealthSyncView: View {
                     Section { Text("Health data is not available on this device.") }
                 }
                 if let message = model.message {
-                    Section { Text(message) }
+                    Section {
+                        Text(message)
+                        if model.mayLackHealthAccess {
+                            Button("Open Settings") {
+                                if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+                            }
+                        }
+                    }
+                }
+                if let error = model.errorMessage {
+                    Section {
+                        Text(error).foregroundStyle(.red)
+                        if model.offersWebReload {
+                            Button("Reload web app") { model.reloadWebApp() }
+                        }
+                    }
                 }
             }
             .navigationTitle("Health sync")
@@ -41,7 +58,7 @@ struct HealthSyncView: View {
                 .disabled(model.isWorking)
 
             if let plan = model.plan {
-                Text("\(plan.add.count) new, \(plan.alreadyLogged.count) already logged, \(plan.disagree.count) disagree")
+                Text(summary(plan))
                     .font(.headline)
                 ForEach(plan.add, id: \.date) { sample in
                     LabeledContent(sample.date.description, value: weight(sample.value, sample.unit))
@@ -63,17 +80,31 @@ struct HealthSyncView: View {
                 .disabled(plan.add.isEmpty || model.isWorking)
             }
         }
+        if let plan = model.plan, !plan.differentUnit.isEmpty {
+            Section {
+                ForEach(plan.differentUnit, id: \.date) { item in
+                    LabeledContent(item.date.description) {
+                        Text("Logged \(item.stored.map { weight($0, item.storedUnit) } ?? "in \(item.storedUnit.rawValue)"), Health \(weight(item.read, item.readUnit))")
+                            .foregroundStyle(.orange)
+                    }
+                }
+            } header: {
+                Text("Different unit")
+            } footer: {
+                Text("These dates are logged in another unit. They are not compared and never overwritten.")
+            }
+        }
     }
 
     @ViewBuilder
     private var workoutSection: some View {
         Section("Latest strength workout") {
-            Button("Find workout from the last 24 hours") { Task { await model.findLatestWorkout() } }
+            Button("Find workout since yesterday") { Task { await model.findLatestWorkout() } }
                 .disabled(model.isWorking)
 
             if let workout = model.workout {
                 let summary = workout.summary
-                LabeledContent("Ended", value: workout.end.formatted(date: .abbreviated, time: .shortened))
+                LabeledContent("Started", value: workout.start.formatted(date: .abbreviated, time: .shortened))
                 LabeledContent("Duration", value: number(summary.durationMin, unit: "min"))
                 LabeledContent("Active energy", value: number(summary.activeCalories, unit: "kcal"))
                 LabeledContent("Total energy", value: number(summary.totalCalories, unit: "kcal"))
@@ -81,13 +112,19 @@ struct HealthSyncView: View {
                 LabeledContent("Peak heart rate", value: number(summary.peakHR, unit: "bpm"))
                 LabeledContent("Effort", value: number(summary.effort1to10, unit: "/ 10"))
                 Button("Send to Finish Session") {
-                    model.sendToFinishSession()
-                    dismiss()
+                    if model.sendToFinishSession() { dismiss() }
                 }
-            } else if model.hasSearchedWorkout {
-                Text("No strength workout in the last 24 hours.")
+                Text("Open today's session in the app first, then send.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
             }
         }
+    }
+
+    private func summary(_ plan: WeighInReview) -> String {
+        var parts = ["\(plan.add.count) new", "\(plan.alreadyLogged.count) already logged", "\(plan.disagree.count) disagree"]
+        if !plan.differentUnit.isEmpty { parts.append("\(plan.differentUnit.count) different unit") }
+        return parts.joined(separator: ", ")
     }
 
     private func weight(_ value: Double, _ unit: WeightUnit) -> String {

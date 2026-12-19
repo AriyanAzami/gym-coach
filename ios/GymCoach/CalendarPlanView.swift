@@ -30,7 +30,12 @@ struct CalendarPlanView: View {
                     proposalSections
                 }
                 if let message = model.message {
-                    Section { Text(message).foregroundStyle(.red) }
+                    Section {
+                        Text(message).foregroundStyle(.red)
+                        if model.offersWebReload {
+                            Button("Reload web app") { model.reloadWebApp() }
+                        }
+                    }
                 }
             }
             .navigationTitle("Plan from Calendar")
@@ -106,8 +111,16 @@ struct CalendarPlanView: View {
         if model.hasSearched && model.rows.isEmpty && model.savedCount == nil {
             Section { Text("No windows to propose for these weeks.") }
         }
+        if let reason = model.saveBlockedReason {
+            Section { Text(reason).foregroundStyle(.red) }
+        }
         ForEach($model.rows) { $row in
-            ProposalRowSection(row: $row, alreadyPlanned: model.overlapping(row), timeZone: model.timeZone)
+            ProposalRowSection(
+                row: $row,
+                alreadyPlanned: model.overlapping(row),
+                problem: model.problem(for: row),
+                timeZone: model.timeZone
+            )
         }
     }
 
@@ -120,6 +133,7 @@ struct CalendarPlanView: View {
 private struct ProposalRowSection: View {
     @Binding var row: ProposalRow
     let alreadyPlanned: [AvailabilityRow]
+    let problem: String?
     let timeZone: TimeZone
 
     var body: some View {
@@ -169,7 +183,7 @@ private struct ProposalRowSection: View {
             }
             TextField("Reason", text: $row.window.reason)
 
-            if row.isSelected, let problem = row.problem {
+            if row.isSelected, let problem {
                 Text(problem)
                     .font(.footnote)
                     .foregroundStyle(.red)

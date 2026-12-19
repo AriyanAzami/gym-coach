@@ -28,9 +28,14 @@ enum ErrorText {
             case .maxSessionMinOutOfRange:
                 return "Max minutes is outside the range the database accepts."
             case .busyWindowNeedsSessionCap:
-                return "Enter sessions per week or mark this week as no training."
+                return "Set sessions per week or mark No training"
             }
         }
         return error.localizedDescription
+    }
+
+    /// Whether reloading the web app is the way out of this error.
+    static func offersWebReload(_ error: any Error) -> Bool {
+        (error as? SessionBridgeError) == .sessionExpired
     }
 }

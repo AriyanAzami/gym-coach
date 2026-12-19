@@ -7,7 +7,6 @@ private final class FakeSessionHost: WebSessionHost {
     /// The last response repeats once the others are used up.
     private var responses: [String?]
     private(set) var expressions: [String] = []
-    private(set) var reloads = 0
 
     init(_ responses: [String?]) {
         self.responses = responses
@@ -16,10 +15,6 @@ private final class FakeSessionHost: WebSessionHost {
     func evaluateString(_ expression: String) async throws -> String? {
         expressions.append(expression)
         return responses.count > 1 ? responses.removeFirst() : responses.first ?? nil
-    }
-
-    func reloadAndWait() async {
-        reloads += 1
     }
 }
 
@@ -31,55 +26,64 @@ private func sessionJSON(accessToken: String = "test-access-token", expiresAt: D
 
 final class SessionBridgeTests: XCTestCase {
     @MainActor
-    private func bridge(_ host: FakeSessionHost) -> SessionBridge {
-        SessionBridge(host: host, config: TestData.config, now: { now }, refreshPolls: 3, pollInterval: .zero)
+    private func bridge(_ host: FakeSessionHost, sleeps: Box<[Duration]> = Box([])) -> SessionBridge {
+        SessionBridge(
+            host: host,
+            config: TestData.config,
+            now: { now },
+            refreshTimeout: .seconds(20),
+            pollInterval: .milliseconds(500),
+            sleep: { sleeps.value.append($0) }
+        )
     }
 
     @MainActor
-    private func assertSignedOut(_ bridge: SessionBridge, file: StaticString = #filePath, line: UInt = #line) async {
+    private func assertError(_ expected: SessionBridgeError, _ bridge: SessionBridge, file: StaticString = #filePath, line: UInt = #line) async {
         do {
             _ = try await bridge.currentToken()
-            XCTFail("expected signedOut", file: file, line: line)
+            XCTFail("expected \(expected)", file: file, line: line)
         } catch {
-            XCTAssertEqual(error as? SessionBridgeError, .signedOut, file: file, line: line)
-            XCTAssertEqual(error.localizedDescription, "Sign in on the web app first.", file: file, line: line)
+            XCTAssertEqual(error as? SessionBridgeError, expected, file: file, line: line)
         }
     }
 
     @MainActor
-    func testMissingSessionAsksToSignInWithoutReloading() async {
+    func testMissingSessionAsksToSignInWithoutWaiting() async {
         let host = FakeSessionHost([nil])
-        await assertSignedOut(bridge(host))
+        let sleeps = Box<[Duration]>([])
+        await assertError(.signedOut, bridge(host, sleeps: sleeps))
         XCTAssertEqual(host.expressions, [#"window.localStorage.getItem("sb-example-ref-auth-token")"#])
-        XCTAssertEqual(host.reloads, 0)
+        XCTAssertEqual(sleeps.value, [])
+        XCTAssertEqual(SessionBridgeError.signedOut.localizedDescription, "Sign in on the web app first.")
     }
 
     @MainActor
     func testMalformedSessionAsksToSignIn() async {
         let host = FakeSessionHost([#"{"access_token":""}"#])
-        await assertSignedOut(bridge(host))
-        XCTAssertEqual(host.reloads, 0)
+        await assertError(.signedOut, bridge(host))
     }
 
     @MainActor
     func testValidSessionIsReturnedAsIs() async throws {
         let host = FakeSessionHost([sessionJSON(expiresAt: now.addingTimeInterval(3600))])
-        let token = try await bridge(host).currentToken()
+        let sleeps = Box<[Duration]>([])
+        let token = try await bridge(host, sleeps: sleeps).currentToken()
         XCTAssertEqual(token.accessToken, "test-access-token")
         XCTAssertEqual(token.userID, "00000000-0000-0000-0000-000000000001")
-        XCTAssertEqual(host.reloads, 0)
+        XCTAssertEqual(sleeps.value, [])
     }
 
     @MainActor
-    func testExpiredSessionReloadsOnceAndUsesTheRefreshedToken() async throws {
+    func testExpiredSessionIsPolledUntilTheWebAppRefreshesIt() async throws {
         let host = FakeSessionHost([
             sessionJSON(accessToken: "old-token", expiresAt: now.addingTimeInterval(-60)),
             sessionJSON(accessToken: "old-token", expiresAt: now.addingTimeInterval(-60)),
             sessionJSON(accessToken: "fresh-token", expiresAt: now.addingTimeInterval(3600)),
         ])
-        let token = try await bridge(host).currentToken()
+        let sleeps = Box<[Duration]>([])
+        let token = try await bridge(host, sleeps: sleeps).currentToken()
         XCTAssertEqual(token.accessToken, "fresh-token")
-        XCTAssertEqual(host.reloads, 1)
+        XCTAssertEqual(sleeps.value, [.milliseconds(500), .milliseconds(500)])
         XCTAssertEqual(host.expressions.count, 3)
     }
 
@@ -89,17 +93,31 @@ final class SessionBridgeTests: XCTestCase {
             sessionJSON(accessToken: "old-token", expiresAt: now.addingTimeInterval(5)),
             sessionJSON(accessToken: "fresh-token", expiresAt: now.addingTimeInterval(3600)),
         ])
-        let token = try await bridge(host).currentToken()
+        let sleeps = Box<[Duration]>([])
+        let token = try await bridge(host, sleeps: sleeps).currentToken()
         XCTAssertEqual(token.accessToken, "fresh-token")
-        XCTAssertEqual(host.reloads, 1)
+        XCTAssertEqual(sleeps.value.count, 1)
     }
 
     @MainActor
-    func testSessionStillExpiredAfterReloadAsksToSignIn() async {
+    func testSessionStillExpiredAfterTwentySecondsAsksToOpenTheWebApp() async {
         let host = FakeSessionHost([sessionJSON(expiresAt: now.addingTimeInterval(-60))])
-        await assertSignedOut(bridge(host))
-        XCTAssertEqual(host.reloads, 1)
-        XCTAssertEqual(host.expressions.count, 4)
+        let sleeps = Box<[Duration]>([])
+        await assertError(.sessionExpired, bridge(host, sleeps: sleeps))
+        XCTAssertEqual(sleeps.value.count, 40)
+        XCTAssertEqual(sleeps.value.reduce(Duration.zero, +), .seconds(20))
+        XCTAssertEqual(host.expressions.count, 41)
+        XCTAssertTrue(SessionBridgeError.sessionExpired.localizedDescription.contains("Open the web app and wait a moment"))
+        XCTAssertTrue(ErrorText.offersWebReload(SessionBridgeError.sessionExpired))
+        XCTAssertFalse(ErrorText.offersWebReload(SessionBridgeError.signedOut))
+    }
+
+    @MainActor
+    func testSessionSignedOutWhileWaitingAsksToSignIn() async {
+        let host = FakeSessionHost([sessionJSON(expiresAt: now.addingTimeInterval(-60)), nil])
+        let sleeps = Box<[Duration]>([])
+        await assertError(.signedOut, bridge(host, sleeps: sleeps))
+        XCTAssertEqual(sleeps.value.count, 1)
     }
 }
 

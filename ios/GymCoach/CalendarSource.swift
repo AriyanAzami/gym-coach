@@ -13,16 +13,16 @@ struct CalendarInfo: Hashable, Sendable, Identifiable {
     let source: String
 }
 
-protocol CalendarSource: Sendable {
+@MainActor
+protocol CalendarSource {
     func accessStatus() -> CalendarAccess
     func requestAccess() async throws -> Bool
     func calendars() async -> [CalendarInfo]
     func events(calendarIDs: Set<String>, from start: Date, to end: Date) async -> [CalendarEvent]
 }
 
-/// The store is only used one call at a time by the calendar screen's model,
-/// which is what makes the unchecked conformance safe.
-final class EventKitCalendarSource: CalendarSource, @unchecked Sendable {
+@MainActor
+final class EventKitCalendarSource: CalendarSource {
     private let store = EKEventStore()
 
     func accessStatus() -> CalendarAccess {
@@ -33,8 +33,18 @@ final class EventKitCalendarSource: CalendarSource, @unchecked Sendable {
         }
     }
 
+    /// The completion handler runs on an EventKit queue, so it is marked
+    /// `@Sendable` to keep it from being inferred main-actor isolated.
     func requestAccess() async throws -> Bool {
-        try await store.requestFullAccessToEvents()
+        try await withCheckedThrowingContinuation { continuation in
+            store.requestFullAccessToEvents { @Sendable granted, error in
+                if let error {
+                    continuation.resume(throwing: error)
+                } else {
+                    continuation.resume(returning: granted)
+                }
+            }
+        }
     }
 
     func calendars() async -> [CalendarInfo] {
