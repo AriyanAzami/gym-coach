@@ -16,7 +16,7 @@ public struct TableQuery: Sendable {
 // decoding and nothing is fetched that no screen shows.
 extension TableQuery {
     public static let exercises = TableQuery("exercises", [
-        ("select", "id,name,equipment,primary_muscle,secondary_muscles,load_mode,increment,unit,flag"),
+        ("select", "id,name,equipment,primary_muscle,secondary_muscles,load_mode,increment,unit,cues,flag"),
         ("order", "name.asc"),
     ])
 

@@ -19,10 +19,11 @@ extension CoachEngine {
         var loadMode: LoadMode = .total
         var increment: Double?
         var unit: WeightUnit?
+        var cues: String? = nil
         var flag: String?
 
         enum CodingKeys: String, CodingKey {
-            case id, name, equipment, increment, unit, flag
+            case id, name, equipment, increment, unit, cues, flag
             case primaryMuscle = "primary_muscle"
             case secondaryMuscles = "secondary_muscles"
             case loadMode = "load_mode"

@@ -100,9 +100,10 @@ workouts from that session's day and asks for confirmation when ambiguous.
   targets, Body with 7-day rolling smoothing + web OLS trend/average toggles);
   read-only Apple Watch workout history (last 90 days) with plain heart-rate
   chart (no invented HR zones) and same-day Gym Coach session link.
-- **Wave D:** a Watch app that starts today's session and walks through each
-  exercise with its cues, a rest timer and haptics; Siri and an App Intent for
-  "start today's session".
+- **Wave D (done):** the Apple Watch workout companion (`GymCoachWatch`),
+  `WatchSync` plan push and deduplicated summary import into the iPhone outbox,
+  `HKWorkoutSession` + `HKLiveWorkoutBuilder` strength recording, and
+  `StartTodaySessionIntent` App Shortcuts on both Watch and iPhone.
 
 ## Accessibility
 
@@ -214,3 +215,34 @@ exported. Data crosses as JSON: inputs are the database rows, and outputs mirror
 what engine.js returns. `today` is always passed in. `CoachEngineParityTests`
 repeats cases from `test/engine-*.test.mjs` with the same inputs and expected
 outputs.
+
+## Apple Watch & Siri (`ios/GymCoachWatch/`, `WatchSync`)
+
+- **Phone → Watch plan sync:** whenever Today loads or changes, `WatchSync`
+  builds a `PlanSummary` via `WatchPlanBuilder` and pushes it with
+  `WCSession.updateApplicationContext`. The Watch caches the last received plan
+  in Application Support so it opens offline.
+- **Real cues only:** "Do" lines come strictly from `exercises.cues` and
+  `block_slots.notes`; "Don't" lines come strictly from `exercises.flag`,
+  stall/back-off labels from `engine.js` (`label` when `lastLogged != nil`), and
+  session-level warnings (deload banner, rest window banner, and the latest
+  completed session's non-`"none"` `pain` note). Nothing is invented when a
+  field is empty.
+- **Guided session:** vertical `TabView` with one exercise per page, SF Compact
+  Rounded numerals on opaque cards, Digital Crown rep adjustment, Liquid Glass
+  action pills on watchOS 26+ (with watchOS 11 and Reduce Transparency
+  fallbacks), automatic rest countdown using the engine's rest seconds with
+  `.start`, 10-second `.notification`, and zero `.success` haptics, and a live
+  `HKWorkoutSession` + `HKLiveWorkoutBuilder` (`.traditionalStrengthTraining`)
+  saving heart rate and active energy to Apple Health.
+- **Watch → Phone import:** finishing sends `WatchMessage.sessionCompleted` via
+  `transferUserInfo` (plus `sendMessage` when reachable), carrying client UUIDs
+  per completed set. `WatchSessionInbox` deduplicates by summary ID, set ID, and
+  `(session_exercise_id, set_no)`. If today's session is already open on the
+  phone, sets enqueue directly into `Outbox`; if no phone session is open, the
+  summary stays persisted and appears as a "From Apple Watch" card in Log for
+  one-tap confirmation.
+- **App Intents / Siri:** `StartTodaySessionIntent` + `AppShortcutsProvider`
+  register "Start today's session in …" and "Start my workout in …" on both
+  Apple Watch (opening the guided session) and iPhone (opening Today and calling
+  `TodayModel.start()`).

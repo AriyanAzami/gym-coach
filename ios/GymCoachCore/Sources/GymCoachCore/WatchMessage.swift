@@ -2,20 +2,22 @@ import Foundation
 
 /// Payloads between the phone and the watch over WatchConnectivity. Encoded as
 /// JSON `Data`, which `sendMessageData` takes directly and which fits in a
-/// `sendMessage` / `transferUserInfo` dictionary under `payloadKey`.
+/// `sendMessage` / `transferUserInfo` / `updateApplicationContext` dictionary
+/// under `payloadKey`.
 public enum WatchMessage: Hashable, Sendable, Codable {
     case todayPlan(PlanSummary)
     case workoutFinished(WorkoutSummary)
+    case sessionCompleted(WatchSessionSummary)
     case requestPlan
 
     public static let payloadKey = "gymcoach"
 
     private enum CodingKeys: String, CodingKey {
-        case type, plan, workout
+        case type, plan, workout, session
     }
 
     private enum Kind: String, Codable {
-        case todayPlan, workoutFinished, requestPlan
+        case todayPlan, workoutFinished, sessionCompleted, requestPlan
     }
 
     public init(from decoder: Decoder) throws {
@@ -23,6 +25,7 @@ public enum WatchMessage: Hashable, Sendable, Codable {
         switch try c.decode(Kind.self, forKey: .type) {
         case .todayPlan: self = .todayPlan(try c.decode(PlanSummary.self, forKey: .plan))
         case .workoutFinished: self = .workoutFinished(try c.decode(WorkoutSummary.self, forKey: .workout))
+        case .sessionCompleted: self = .sessionCompleted(try c.decode(WatchSessionSummary.self, forKey: .session))
         case .requestPlan: self = .requestPlan
         }
     }
@@ -36,6 +39,9 @@ public enum WatchMessage: Hashable, Sendable, Codable {
         case .workoutFinished(let workout):
             try c.encode(Kind.workoutFinished, forKey: .type)
             try c.encode(workout, forKey: .workout)
+        case .sessionCompleted(let session):
+            try c.encode(Kind.sessionCompleted, forKey: .type)
+            try c.encode(session, forKey: .session)
         case .requestPlan:
             try c.encode(Kind.requestPlan, forKey: .type)
         }

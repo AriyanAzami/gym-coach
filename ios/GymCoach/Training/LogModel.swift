@@ -209,6 +209,7 @@ final class LogModel {
     private let alerts: any RestAlerts
     private let health: (any HealthSource)?
     private let liveActivity: any RestLiveActivityControlling
+    private let watchWorkout: (LocalDate) -> WorkoutSummary?
     @ObservationIgnored private var restTask: Task<Void, Never>?
     @ObservationIgnored private var inFlightSetKeys: Set<String> = []
     @ObservationIgnored private var cache: (revision: Int, exercises: [LogExercise])?
@@ -217,12 +218,14 @@ final class LogModel {
         store: TrainingStore,
         alerts: any RestAlerts,
         health: (any HealthSource)?,
-        liveActivity: any RestLiveActivityControlling = NoopRestLiveActivityController()
+        liveActivity: any RestLiveActivityControlling = NoopRestLiveActivityController(),
+        watchWorkout: @escaping (LocalDate) -> WorkoutSummary? = { _ in nil }
     ) {
         self.store = store
         self.alerts = alerts
         self.health = health
         self.liveActivity = liveActivity
+        self.watchWorkout = watchWorkout
     }
 
     var isSessionOpen: Bool {
@@ -575,6 +578,9 @@ final class LogModel {
             } catch {
                 form.source = .none
             }
+        }
+        if form.source == .none, form.healthCandidates.isEmpty, let summary = watchWorkout(detail.session.date) {
+            form.fill(from: summary)
         }
         if form.durationMin.isEmpty, let created = Timestamp.parse(detail.session.createdAt) {
             let minutes = Int((store.now().timeIntervalSince(created) / 60).rounded())

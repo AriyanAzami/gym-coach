@@ -4,6 +4,10 @@ import SwiftUI
 struct LogView: View {
     @Bindable var model: LogModel
     let onOpenToday: () -> Void
+    var pendingWatchSummaries: [WatchSessionSummary] = []
+    var watchImportProblem: String? = nil
+    var onConfirmWatch: ((String) async -> Void)? = nil
+    var onDismissWatch: ((String) -> Void)? = nil
     @State private var showingFailedWrites = false
     @State private var confirmSkipExercise: LogExercise?
 
@@ -20,12 +24,32 @@ struct LogView: View {
                         .padding(Space.m)
                 }
             case .noSession:
-                ContentUnavailableView {
-                    Label("No session running", systemImage: "figure.strengthtraining.traditional")
-                } description: {
-                    Text("Start today's session from Today and its sets appear here.")
-                } actions: {
-                    GlassPillButton("Go to Today", action: onOpenToday)
+                if pendingWatchSummaries.isEmpty {
+                    ContentUnavailableView {
+                        Label("No session running", systemImage: "figure.strengthtraining.traditional")
+                    } description: {
+                        Text("Start today's session from Today and its sets appear here.")
+                    } actions: {
+                        GlassPillButton("Go to Today", action: onOpenToday)
+                    }
+                } else {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: Space.m) {
+                            watchPendingSection(hasOpenSession: false)
+                            PlateCard {
+                                VStack(alignment: .leading, spacing: Space.s) {
+                                    Text("No session running")
+                                        .font(.title3.weight(.semibold))
+                                        .foregroundStyle(Palette.ink)
+                                    Text("Confirm the Apple Watch session above to start today's session and save its sets, or open Today.")
+                                        .font(.body)
+                                        .foregroundStyle(Palette.muted)
+                                    GlassPillButton("Go to Today", action: onOpenToday)
+                                }
+                            }
+                        }
+                        .padding(Space.m)
+                    }
                 }
             case .empty(let message):
                 ContentUnavailableView {
@@ -92,6 +116,9 @@ struct LogView: View {
         let focused = model.focused
         return ScrollView {
             VStack(alignment: .leading, spacing: Space.m) {
+                if !pendingWatchSummaries.isEmpty {
+                    watchPendingSection(hasOpenSession: model.isSessionOpen)
+                }
                 if !model.isSessionOpen {
                     StatusBanner(
                         kind: .warn,
@@ -259,6 +286,119 @@ struct LogView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Palette.surfaceRaised, in: RoundedRectangle(cornerRadius: Radius.row, style: .continuous))
         .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder
+    private func watchPendingSection(hasOpenSession: Bool) -> some View {
+        if let watchImportProblem {
+            StatusBanner(kind: .bad, title: "Apple Watch import", message: watchImportProblem)
+        }
+        ForEach(pendingWatchSummaries) { summary in
+            WatchImportCard(
+                summary: summary,
+                hasOpenSession: hasOpenSession,
+                onConfirm: {
+                    if let onConfirmWatch {
+                        await onConfirmWatch(summary.id)
+                    }
+                },
+                onDismiss: {
+                    onDismissWatch?(summary.id)
+                }
+            )
+        }
+    }
+}
+
+private struct WatchImportCard: View {
+    let summary: WatchSessionSummary
+    let hasOpenSession: Bool
+    let onConfirm: () async -> Void
+    let onDismiss: () -> Void
+    @State private var importing = false
+
+    var body: some View {
+        PlateCard {
+            VStack(alignment: .leading, spacing: Space.s) {
+                HStack(spacing: Space.xs) {
+                    Image(systemName: "applewatch")
+                        .foregroundStyle(Palette.accent)
+                    Text("FROM APPLE WATCH")
+                        .font(.caption.weight(.bold))
+                        .tracking(1)
+                        .foregroundStyle(Palette.muted)
+                }
+                Text(summary.dayName)
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(Palette.ink)
+                Text(metricsLine)
+                    .font(.subheadline.monospacedDigit())
+                    .foregroundStyle(Palette.muted)
+                if !summary.completedSets.isEmpty {
+                    VStack(alignment: .leading, spacing: Space.xxs) {
+                        ForEach(groupedExercises, id: \.name) { item in
+                            Text("\(item.name) · \(item.detail)")
+                                .font(.footnote.monospacedDigit())
+                                .foregroundStyle(Palette.ink)
+                        }
+                    }
+                }
+                HStack(spacing: Space.s) {
+                    GlassPillButton(
+                        hasOpenSession ? "Import sets" : "Start & import",
+                        systemImage: "square.and.arrow.down",
+                        prominent: true
+                    ) {
+                        guard !importing else { return }
+                        importing = true
+                        Task {
+                            await onConfirm()
+                            importing = false
+                        }
+                    }
+                    .disabled(importing)
+                    Button("Dismiss", action: onDismiss)
+                        .buttonStyle(.plain)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Palette.muted)
+                        .frame(minWidth: Hit.minimum, minHeight: Hit.minimum)
+                }
+            }
+        }
+    }
+
+    private var metricsLine: String {
+        var parts: [String] = []
+        let count = summary.completedSets.count
+        parts.append("\(count) \(count == 1 ? "set" : "sets")")
+        if let mins = WorkoutPrefill.rounded(summary.workout.durationMin), mins > 0 {
+            parts.append("\(mins) min")
+        }
+        if let hr = WorkoutPrefill.rounded(summary.workout.avgHR), hr > 0 {
+            parts.append("\(hr) bpm avg")
+        }
+        if let kcal = WorkoutPrefill.rounded(summary.workout.activeCalories), kcal > 0 {
+            parts.append("\(kcal) kcal")
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private var groupedExercises: [(name: String, detail: String)] {
+        var order: [String] = []
+        var grouped: [String: [WatchCompletedSet]] = [:]
+        for set in summary.completedSets.sorted(by: {
+            if $0.slotPosition != $1.slotPosition { return $0.slotPosition < $1.slotPosition }
+            return $0.setNumber < $1.setNumber
+        }) {
+            if grouped[set.exerciseName] == nil { order.append(set.exerciseName) }
+            grouped[set.exerciseName, default: []].append(set)
+        }
+        return order.map { name in
+            let sets = grouped[name] ?? []
+            let reps = sets.map { String($0.reps) }.joined(separator: "/")
+            let load = sets.first.map { TrainingText.load($0.weight, $0.unit) } ?? "—"
+            return (name, "\(load) × \(reps)")
+        }
     }
 }
 

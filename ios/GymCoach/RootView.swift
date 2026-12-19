@@ -14,6 +14,7 @@ final class AppModel {
     let today: TodayModel
     let log: LogModel
     let progress: ProgressModel
+    let watchSync: WatchSync
     private let network: NetworkWatcher
 
     init() {
@@ -23,20 +24,29 @@ final class AppModel {
         let makeREST: @MainActor (String) -> SupabaseREST = { SupabaseREST(config: AppConfig.supabase, accessToken: $0) }
         let router = AppRouter()
         let healthSource = HealthKitSource()
+        let storageDir = TrainingStore.storageDirectory()
         let training = TrainingStore(
             backend: SupabaseTrainingBackend(tokenProvider: tokenProvider, makeREST: makeREST),
-            storageDirectory: TrainingStore.storageDirectory()
+            storageDirectory: storageDir
+        )
+        let today = TodayModel(store: training)
+        let watchSync = WatchSync(
+            training: training,
+            today: today,
+            inboxURL: WatchSessionInbox.defaultURL(in: storageDir)
         )
 
         self.web = web
         self.router = router
         self.training = training
-        today = TodayModel(store: training)
+        self.today = today
+        self.watchSync = watchSync
         log = LogModel(
             store: training,
             alerts: NotificationRestAlerts(),
             health: healthSource,
-            liveActivity: ActivityKitRestLiveActivityController()
+            liveActivity: ActivityKitRestLiveActivityController(),
+            watchWorkout: { [weak watchSync] date in watchSync?.workoutSummary(for: date) }
         )
         progress = ProgressModel(store: training, health: healthSource)
         network = NetworkWatcher { training.flushSoon() }
@@ -100,8 +110,15 @@ struct RootView: View {
             }
             Tab("Log", systemImage: "checklist", value: AppTab.log) {
                 NavigationStack {
-                    LogView(model: app.log, onOpenToday: { router.select(.today) })
-                        .toolbar { tools }
+                    LogView(
+                        model: app.log,
+                        onOpenToday: { router.select(.today) },
+                        pendingWatchSummaries: app.watchSync.pendingSummaries,
+                        watchImportProblem: app.watchSync.inbox.lastError,
+                        onConfirmWatch: { id in _ = await app.watchSync.confirmPending(id) },
+                        onDismissWatch: { id in app.watchSync.dismissPending(id) }
+                    )
+                    .toolbar { tools }
                 }
             }
             Tab("Block", systemImage: "square.grid.2x2", value: AppTab.block) {
@@ -150,6 +167,9 @@ struct RootView: View {
         .onChange(of: app.training.detail?.session.isOpen) { _, _ in
             updateIdleTimer()
         }
+        .onChange(of: app.training.revision) { _, _ in
+            app.watchSync.syncTodayPlan()
+        }
         .onChange(of: scenePhase) { _, phase in
             updateIdleTimer()
             guard phase == .active else { return }
@@ -177,6 +197,7 @@ struct RootView: View {
         .task {
             updateIdleTimer()
             await app.training.load()
+            app.watchSync.syncTodayPlan()
         }
     }
 
