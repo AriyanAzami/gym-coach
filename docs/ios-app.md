@@ -1,8 +1,24 @@
 # Native iOS app: handoff
 
-A brief for building a personal iPhone app on a Mac, in a fresh Claude Code
-session that has none of the history behind this repository. Read this file and
+Background for the Gym Coach iPhone and Watch clients. Read this file and
 `CLAUDE.md` first. Every rule in `CLAUDE.md` applies to the iOS code too.
+
+For build steps and what ships today, see `ios/README.md` and `docs/ios-design.md`.
+
+## Implementation status (relative to the plan below)
+
+| Phase | Status |
+| --- | --- |
+| **Phase 1** — SwiftUI shell, shared web view, EventKit calendar proposals, HealthKit weigh-ins and workout prefill | **Done** |
+| **Phase 2** — native Today and Log with `CoachEngine` + JavaScriptCore | **Done** |
+| **Design waves A–D** — design system, rest Live Activity, native Progress and Watch history, Watch companion and Siri start | **Done** (`docs/ios-design.md`) |
+| **Later** — Lock Screen widget for the next session | Not started |
+| **Later** — local notifications when check-in or deload is due | Not started |
+| **Later** — interactive Live Activity controls on the Lock Screen | Not started |
+
+**Auth choice (Phase 1):** native code does not sign in. `SessionBridge` borrows the supabase-js session from the web view’s `localStorage` and refreshes expired access tokens over HTTP. One session, no stored password.
+
+**Native writes:** training data goes through `GymCoachCore` `Outbox` and PostgREST, not through the web view.
 
 ## Why a native app
 
@@ -80,22 +96,19 @@ with native code only where the web cannot go:
   already accepts these as URL parameters (see `consumeWatchUrlParams` in
   `app/js/app.js`: `duration_min`, `calories`, `avg_hr`, `peak_hr`,
   `effort_1_10`, `hr_zones`), so the bridge can hand them over with a URL.
-- **Auth:** sign in natively with `supabase-swift`, then share the session
-  with the web view, or keep the web view's own sign-in and have native code
-  sign in separately. Pick one and write down why.
+- **Auth (implemented):** the web view owns sign-in; native code reads and
+  refreshes that session via `SessionBridge` (see above).
 
 This reuses all of the coaching logic as it is, so there is still one
 implementation of the maths.
 
-**Phase 2 (optional): native screens.** Rebuild Today and the workout logger
-in SwiftUI for speed and haptics. Do not port `engine.js` to Swift: two copies
-of the maths will drift, which is the bug `CLAUDE.md` warns about. Run the
-real file in JavaScriptCore and call its exported functions, or keep those
-screens web.
+**Phase 2 (done):** native Today and Log in SwiftUI. `CoachEngine` runs the
+real `engine.js` in JavaScriptCore; Swift does not reimplement coaching maths.
 
-**Later:** a local notification when a check-in or deload is due, a Lock
-Screen widget for the next session, a rest timer that survives the screen
-locking.
+**Later (partial):** rest timer Live Activity, Dynamic Island, and a
+time-sensitive notification when rest ends are done. Still open: check-in/deload
+reminders, a Lock Screen *widget* for the next session, and interactive Live
+Activity buttons (would need App Groups on a paid team).
 
 ## Repository layout and rules
 
@@ -126,12 +139,12 @@ locking.
 
 ## Toolchain to check first
 
-- Xcode (latest), its command line tools, and an iOS simulator runtime.
+- Xcode (latest), its command line tools, and an iOS 26 simulator runtime (plus
+  a watchOS 11 simulator for the Watch target).
 - `xcodebuild -list` works inside `ios/`.
-- Swift Package Manager for `supabase-swift`.
-- For `/orchestrate`: `cursor-agent` and `agy` installed and signed in on the
-  Mac. Workers may read the `ios/` folder and this repository, never a
-  `.env`, keychain export or signing file.
+- Swift Package Manager for `ios/GymCoachCore` (`swift test` there).
+- Native Supabase access is hand-written PostgREST in `GymCoachCore`, not
+  `supabase-swift`. Public URL and anon key match `app/js/config.js`.
 
 ## How to verify
 
@@ -145,15 +158,8 @@ locking.
   once and only once.
 - `npm test` must still pass if anything outside `ios/` changed.
 
-## Starting prompt for the Mac
+## New work
 
-Paste this into Claude Code on the Mac, in the cloned repository:
-
-```text
-/orchestrate Read docs/ios-app.md and CLAUDE.md. Build Phase 1 of the native
-iOS app in ios/: a SwiftUI shell around the web app with an EventKit bridge
-that proposes availability windows and a HealthKit bridge for weigh-ins and
-workout prefill. Check the toolchain first, plan the work, and keep personal
-data and signing files out of the repository. Commit to a branch and open a PR;
-do not merge it.
-```
+Pick up from `ios/README.md` (setup), `docs/ios-design.md` (UI rules), and the
+**Known gaps** list there. Keep signing files and personal data out of the
+repository.

@@ -35,10 +35,11 @@ rack** it is a quiet reading room for the plan, trends and the coach's writing.
 | --- | --- | --- |
 | Today | B | native |
 | Log | B | native |
-| Block | later | web view inside native navigation |
+| Block | A | web view inside native navigation |
 | Progress (Lifts, Volume, Body, History) | C | native |
-| Coach (Coach, Journal) | later | web view |
-| Gear: Health, Settings, rules editor | later | web view; the rules editor keeps `rules-check.js` |
+| Coach (Coach, Journal) | B | web view |
+| Calendar & Health (⋯ menu) | A | native sheets |
+| Settings, rules editor | A | web view via Coach; rules editor keeps `rules-check.js` |
 
 There are five tabs: Today, Log, Block, Progress and Coach, so the iPhone never
 adds a More tab. The two web tabs (Block and Coach) share one web view, which
