@@ -600,8 +600,6 @@ export function parseAppleWatchText(raw) {
   return out;
 }
 
-/* Whether the rules call for a deload now. Reads the triggers from
-   rules.deload and the stall trigger from rules.stall; `today` is injected. */
 /* A reminder, not a schedule: the owner still runs the check-in, and adds what
    only they know. A new block counts as a review, so it resets the clock. */
 export function checkinDue({ jobs, activeBlock, rules, today }) {
@@ -618,6 +616,8 @@ export function checkinDue({ jobs, activeBlock, rules, today }) {
   return days >= every ? { since, days, every } : null;
 }
 
+/* Whether the rules call for a deload now. Reads the triggers from
+   rules.deload and the stall trigger from rules.stall; `today` is injected. */
 export function deloadDue({ liftState, sessions, activeBlock, rules, today }) {
   const reasons = [];
   const triggers = rules?.deload?.triggers ?? {};
