@@ -3,8 +3,7 @@
    is asked of a model. */
 
 import * as store from './store.js';
-import { h, cleanText, fmtLoad, fmtDate, fmtRest, encodeJobPrompt, toast, sheet, closeSheet, confirm, el, singleFlight, shrinkImage, topbarTools } from './ui.js';
-import { healthAlert } from './screens-health.js';
+import { h, cleanText, fmtLoad, fmtDate, fmtRest, encodeJobPrompt, toast, sheet, closeSheet, confirm, el, singleFlight, shrinkImage } from './ui.js';
 import { nav } from './nav.js';
 import { planForDay, volumeVsTarget, ymd, isoWeekStart, nextDayIndex, deloadDue, newWeighIns, checkinDue } from './engine.js';
 
@@ -112,7 +111,7 @@ function planCard(plan) {
   const flags = plan.flags.length === 0 ? '' : `<div class="banner warn">${plan.flags
     .map((f) => `<div><b>${h(f.exercise)}</b> — ${cleanText(f.flag)}</div>`).join('')}</div>`;
 
-  const rows = plan.exercises.map((e) => {
+  const rows = plan.exercises.map((e, idx) => {
     const marks = [
       e.nonNegotiable ? '<span class="pill must">non-negotiable</span>' : '',
       e.cutOrder !== null ? `<span class="pill">cut ${e.cutOrder}</span>` : '',
@@ -122,18 +121,23 @@ function planCard(plan) {
       ? `last ${fmtLoad(e.lastLogged.weight, e.lastLogged.unit, e.perHand)} × ${h((e.lastLogged.reps ?? []).join('/'))} on ${fmtDate(e.lastLogged.date)}`
       : 'no history yet';
     return `<div class="exrow">
+      <span class="ex-num">${idx + 1}</span>
       <div class="grow">
         <div class="name">${h(e.name)}</div>
         <div class="sub">${last} · rest ${fmtRest(e.restS)}</div>
-        ${e.notes ? `<div class="sub">${cleanText(e.notes)}</div>` : ''}
+        ${e.notes ? `<div class="sub muted">${cleanText(e.notes)}</div>` : ''}
         ${marks ? `<div class="sub">${marks}</div>` : ''}
       </div>
-      <div class="target">${fmtLoad(e.weight, e.unit, e.perHand)}<br><span class="small">${e.sets} &times; ${e.reps}</span></div>
+      <div class="target">${e.sets} &times; ${e.reps}<br><span class="small">${fmtLoad(e.weight, e.unit, e.perHand)}</span></div>
     </div>`;
   }).join('');
 
   return `${flags}
     <div class="card">
+      <div class="card-title">
+        <div><div class="eyebrow">1 · Next up</div><h2>${h(plan.dayName ?? 'Training')}</h2></div>
+        <span class="small muted">${plan.exercises.length} exercises</span>
+      </div>
       ${plan.warmupNote ? `<p class="small muted"><b>Warm-up:</b> ${cleanText(plan.warmupNote)}</p>` : ''}
       ${rows}
     </div>`;
@@ -146,13 +150,25 @@ function sessionAction(session) {
   return `<div class="today-actions">${button}</div>`;
 }
 
-function volumeLine() {
+function volumeCard() {
   const week = isoWeekStart(ymd(new Date()));
   const thisWeek = store.state.weeklyVolume.filter((r) => r.week_start === week);
   const rows = volumeVsTarget({ weeklyVolume: thisWeek, rules: store.state.rules });
   if (rows.length === 0) return '';
-  const met = rows.filter((r) => r.shortBy === 0).length;
-  return `<button class="week-line" type="button" data-action="go-tab" data-tab="progress">${met} of ${rows.length} muscles on target this week</button>`;
+
+  const body = rows.map((r, idx) => `<tr class="${r.shortBy > 0 ? 'short' : ''}">
+      <td class="mono muted">${idx + 1}</td>
+      <td>${h(r.muscle)}</td>
+      <td class="n">${r.sets}</td>
+      <td class="n">${r.target}</td>
+      <td class="n">${r.shortBy > 0 ? `short ${r.shortBy}` : 'met'}</td>
+    </tr>`).join('');
+
+  return `<div class="card">
+    <div class="card-title"><div><div class="eyebrow">2 · Weekly Target</div><h3>Sets this week</h3></div><span class="small muted">vs minimum</span></div>
+    <table class="vol"><thead><tr><th>#</th><th>Muscle</th><th class="n">Done</th><th class="n">Min</th><th class="n">Status</th></tr></thead>
+    <tbody>${body}</tbody></table>
+  </div>`;
 }
 
 function statsCard() {
@@ -194,40 +210,37 @@ export function weightSheet() {
     </div>`;
 }
 
-function head(title) {
-  const date = new Date().toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
-  return `<div class="topbar">
-    <div><div class="eyebrow">${h(date)}</div><h1>${h(title)}</h1></div>
-    ${topbarTools('', healthAlert(store.state.healthRuns))}
-  </div>${restBanner()}`;
-}
-
 export function render() {
-  const page = (title, body) => head(title) + body;
+  const hour = new Date().getHours();
+  const greeting = hour < 12 ? 'Morning' : hour < 18 ? 'Afternoon' : 'Evening';
+  const head = `<div class="topbar">
+    <div><div class="eyebrow">${greeting}</div><h1>Today</h1></div>
+    <div class="small muted">${new Date().toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })}</div>
+  </div>${restBanner()}`;
 
   if (!store.state.rules) {
-    return page('Today', empty(
+    return head + empty(
       'No rules yet',
       'Every target comes from the rules document. Add one before the first plan can be computed.',
       'settings', 'Open settings',
-    ));
+    );
   }
 
   if (!store.state.activeBlock) {
-    return page('Today', empty(
+    return head + empty(
       'No active block',
       'Ask the coach to generate a block, then activate it. Today needs an active block to know what is next.',
       'block', 'Open blocks',
-    ));
+    );
   }
 
   const day = dayForToday();
   if (!day) {
-    return page('Today', empty(
+    return head + empty(
       'This block has no days',
       'The active block has no training days, so there is nothing to rotate to. Request changes on it, or activate another.',
       'block', 'Open blocks',
-    ));
+    );
   }
 
   const plan = planForDay({
@@ -239,16 +252,16 @@ export function render() {
   });
 
   if (plan.exercises.length === 0) {
-    return page(plan.dayName ?? 'Today', empty(
+    return head + empty(
       'This day has no exercises',
       `${plan.dayName ?? 'The day'} has no exercises yet. Request changes on the block to fill it in.`,
       'block', 'Open blocks',
-    ));
+    );
   }
 
   const warning = plan.reason ? `<div class="banner bad">${h(plan.reason)}</div>` : '';
-  return page(plan.dayName ?? 'Today', deloadBanner() + checkinBanner() + unfinishedBanner() + warning + planCard(plan)
-    + statsCard() + volumeLine() + sessionAction(todaysSession()));
+  return head + deloadBanner() + checkinBanner() + unfinishedBanner() + warning + planCard(plan)
+    + statsCard() + volumeCard() + sessionAction(todaysSession());
 }
 
 /* Starting a session freezes the plan the owner just read: one

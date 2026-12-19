@@ -232,39 +232,6 @@ const inline = (s) => s
   .replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, '$1<em>$2</em>')
   .replace(/`([^`]+)`/g, '<code>$1</code>');
 
-/* Model, effort and token counts sit on one muted line instead of a row of chips. */
-export function telemetryLine(meta) {
-  const bits = [
-    meta?.modelLabel,
-    meta?.effortLabel ? `${meta.effortLabel} effort` : '',
-    meta?.write ? 'changes allowed' : '',
-    meta?.durationS != null ? fmtDuration(meta.durationS) : '',
-    meta?.totalTokens != null ? fmtTokens(meta.totalTokens) : '',
-  ].filter(Boolean);
-  if (bits.length === 0) return '';
-  return `<details class="telemetry"><summary>${bits.map((bit) => h(bit)).join(' · ')}</summary></details>`;
-}
-
-const GEAR_SVG = `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2.6v2.2M12 19.2v2.2M2.6 12h2.2M19.2 12h2.2M5.2 5.2l1.6 1.6M17.2 17.2l1.6 1.6M18.8 5.2l-1.6 1.6M6.8 17.2l-1.6 1.6"/></svg>`;
-
-export function gearButton(level) {
-  const dot = level === 'bad' || level === 'warn' ? `<i class="gear-dot ${level}"></i>` : '';
-  return `<button class="gear" type="button" data-action="open-gear" aria-label="Health and settings">${GEAR_SVG}${dot}</button>`;
-}
-
-export function topbarTools(inner = '', level = null) {
-  return `<div class="topbar-end">${inner}${gearButton(level)}</div>`;
-}
-
-export function gearSheet() {
-  return `<h2>Health and settings</h2>
-    <div class="menu-list">
-      <button class="btn full" type="button" data-action="go-tab" data-tab="health">Health</button>
-      <button class="btn full" type="button" data-action="go-tab" data-tab="settings">Settings</button>
-    </div>
-    <button class="btn ghost full" type="button" data-sheet="cancel">Close</button>`;
-}
-
 let toastTimer = null;
 export function toast(message, kind) {
   const node = el('toast');

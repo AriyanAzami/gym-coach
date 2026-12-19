@@ -183,12 +183,11 @@ test('the Coach screen leaves journal turns to the Journal', () => {
   assert.doesNotMatch(renderCoach(), /journal answer/);
 });
 
-test('the Journal segment is inside Coach and the shell still loads it', () => {
-  assert.match(readFileSync('app/js/screens-coach.js', 'utf8'), /btn\('journal', 'Journal'\)/);
+test('the Journal tab is wired into the shell', () => {
+  assert.match(readFileSync('app/index.html', 'utf8'), /data-tab="journal"/);
   assert.match(readFileSync('app/js/app.js', 'utf8'), /screens-journal\.js/);
   assert.match(readFileSync('app/sw.js', 'utf8'), /\.\/js\/screens-journal\.js/);
   assert.match(readFileSync('.github/workflows/coach.yml', 'utf8'), /journal/);
-  assert.doesNotMatch(readFileSync('app/index.html', 'utf8'), /data-tab="journal"/);
 });
 
 test('a journal turn can record an availability window, and malformed windows are dropped', () => {

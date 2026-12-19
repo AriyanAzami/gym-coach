@@ -7,13 +7,10 @@
 import * as store from './store.js';
 import { ymd } from './engine.js';
 import {
-  h, cleanText, markdown, fmtDate,
+  h, cleanText, markdown, fmtDate, fmtDuration, fmtTokens,
   extractJobMeta, encodeJobPrompt, parseJobPrompt, toast, sheet, closeSheet, confirm, el, singleFlight,
-  telemetryLine, topbarTools,
 } from './ui.js';
-import { healthAlert } from './screens-health.js';
 import { nav } from './nav.js';
-import { render as renderJournal } from './screens-journal.js';
 
 const COACH_KINDS = ['checkin', 'ask'];
 
@@ -68,7 +65,7 @@ function notesCard() {
     </div>`;
 
   return `<div class="card">
-    <div class="card-title"><h3>Field notes</h3>
+    <div class="card-title"><h3>2 · Field Notes</h3>
       <span class="small muted">${waiting.length} waiting</span></div>
     <p class="small muted">Anything the coach should know next time it plans or answers.</p>
     <label><textarea id="note-body" rows="3" placeholder="e.g. knee felt off on the leg press"></textarea></label>
@@ -166,7 +163,7 @@ async function saveWindow() {
 function askCard() {
   return `<div class="card">
     <div class="card-title">
-      <h3>Ask</h3>
+      <h3>1 · Coach Brain</h3>
       <span class="pill ok">Verbatim Claude output</span>
     </div>
     <p class="small muted">Choose which Claude model and thinking effort to run. Responses come verbatim from Claude with full context of your sessions, rules, and manual.</p>
@@ -206,18 +203,29 @@ function jobsCard() {
     .slice(0, 12);
   if (jobs.length === 0) return '';
 
-  const items = jobs.map((j) => {
+  const items = jobs.map((j, idx) => {
     const meta = extractJobMeta(j);
     const title = jobTitle(j, meta);
+    const chips = [
+      `<span class="meta-chip accent"><b>Model</b> ${h(meta.modelLabel)}</span>`,
+      `<span class="meta-chip"><b>Effort</b> ${h(meta.effortLabel)}</span>`,
+      meta.durationS != null
+        ? `<span class="meta-chip"><b>Thinking time</b> ${h(fmtDuration(meta.durationS))}</span>`
+        : '',
+      meta.totalTokens != null
+        ? `<span class="meta-chip"><b>Tokens</b> ${h(fmtTokens(meta.totalTokens))}${meta.inputTokens != null && meta.outputTokens != null ? ` (${h(fmtTokens(meta.inputTokens))} in / ${h(fmtTokens(meta.outputTokens))} out)` : ''}</span>`
+        : '',
+    ].filter(Boolean).join('');
+
     if (j.status === 'done') {
       return `<div class="card">
         <div class="card-title">
-          <h3>${title}</h3>
+          <div class="row" style="gap:8px"><span class="ex-num">${idx + 1}</span><h3>${title}</h3></div>
           <span class="small muted">${when(j.created_at)}</span>
         </div>
-        ${telemetryLine(meta)}
+        <div class="meta-bar">${chips}</div>
         ${meta.question ? `<div class="sub" style="margin-bottom:10px"><b>Prompt:</b> ${cleanText(meta.question)}</div>` : ''}
-        ${meta.body ? `<div class="prose">${markdown(meta.body)}</div>` : '<p class="muted small">No output.</p>'}
+        ${meta.body ? markdown(meta.body) : '<p class="muted small">No output.</p>'}
       </div>`;
     }
     if (j.status === 'failed') {
@@ -226,43 +234,30 @@ function jobsCard() {
     return `<div class="banner warn"><b>${title} ${h(j.status)}…</b> · ${h(meta.modelLabel)} (${h(meta.effortLabel)} effort)</div>`;
   }).join('');
 
-  return `<div class="eyebrow" style="margin:14px 4px 6px">Replies (${jobs.length})</div>${items}`;
+  return `<div class="eyebrow" style="margin:14px 4px 6px">3 · Coach Responses (${jobs.length})</div>${items}`;
 }
 
 function decisionsCard() {
   const decisions = store.state.decisions.slice(0, 8);
   if (decisions.length === 0) return '';
   return `<div class="card">
-    <div class="card-title"><h3>Decisions</h3><span class="small muted">${decisions.length} recent</span></div>
+    <div class="card-title"><h3>4 · Decision Log</h3><span class="small muted">${decisions.length} recent</span></div>
     ${decisions.map((d, idx) => `<div class="exrow">
       <span class="ex-num">${idx + 1}</span>
       <div class="grow">
         <div class="name">${cleanText(d.title)}</div>
         <div class="sub muted">${h(d.date)}</div>
-        ${d.body ? `<div class="prose">${markdown(d.body)}</div>` : ''}
+        ${d.body ? `<div class="sub" style="margin-top:4px">${markdown(d.body)}</div>` : ''}
       </div>
     </div>`).join('')}
   </div>`;
 }
 
-function coachSegments(segment) {
-  const btn = (key, label) => {
-    const on = segment === key;
-    return `<button type="button" class="segment${on ? ' on' : ''}" data-action="coach-segment" data-segment="${key}" aria-pressed="${on}">${label}</button>`;
-  };
-  return `<div class="segments two" role="tablist" aria-label="Coach">${btn('coach', 'Coach')}${btn('journal', 'Journal')}</div>`;
-}
-
-export function render(params = {}) {
-  const segment = params.segment === 'journal' ? 'journal' : 'coach';
+export function render() {
   const head = `<div class="topbar">
     <div><div class="eyebrow">Between blocks</div><h1>Coach</h1></div>
-    ${topbarTools('', healthAlert(store.state.healthRuns))}
   </div>`;
-  const body = segment === 'journal'
-    ? renderJournal({ embedded: true })
-    : askCard() + notesCard() + scheduleCard() + jobsCard() + decisionsCard();
-  return head + coachSegments(segment) + body;
+  return head + askCard() + notesCard() + scheduleCard() + jobsCard() + decisionsCard();
 }
 
 async function submitJob(kind, instructions) {
@@ -276,7 +271,6 @@ async function submitJob(kind, instructions) {
 }
 
 export const actions = {
-  'coach-segment': (node) => nav.go('coach', { segment: node.dataset.segment === 'journal' ? 'journal' : 'coach' }),
   'add-window': () => sheet(windowSheet()),
   'toggle-window-rest': (node) => { el('window-limits').hidden = node.checked; },
   'save-window': singleFlight(saveWindow),

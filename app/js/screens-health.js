@@ -5,7 +5,7 @@
    health_settings row, which the hourly cron job reads to decide when to run. */
 
 import * as store from './store.js';
-import { h, markdown, toast, el, topbarTools } from './ui.js';
+import { h, markdown, toast, el } from './ui.js';
 import { nav } from './nav.js';
 
 const AREAS = [
@@ -129,7 +129,7 @@ function latestHtml(run) {
   const ai = run.ai_error
     ? `<div class="banner warn"><b>AI review skipped</b> — ${h(run.ai_error)}</div>`
     : run.ai_summary_md
-      ? `<div class="card"><div class="card-title"><h3>Second opinion</h3><span class="small muted mono">${h(run.ai_model ?? '')}</span></div><div class="prose">${markdown(run.ai_summary_md)}</div></div>`
+      ? `<div class="card"><div class="card-title"><h3>Second opinion</h3><span class="small muted mono">${h(run.ai_model ?? '')}</span></div>${markdown(run.ai_summary_md)}</div>`
       : '';
 
   return head + ai + areasHtml(run.findings);
@@ -171,16 +171,6 @@ function settingsHtml(saved) {
   </div>`;
 }
 
-export function healthAlert(runs) {
-  const latest = [...(runs ?? [])].sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)))[0];
-  if (!latest) return null;
-  if (latest.status === 'failed' || isStale(latest)) return 'bad';
-  const { worst } = summarize(latest.findings);
-  if (worst === 'bad') return 'bad';
-  if (worst === 'warn' || latest.ai_error) return 'warn';
-  return null;
-}
-
 export function render() {
   const runs = [...(store.state.healthRuns ?? [])]
     .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
@@ -189,7 +179,7 @@ export function render() {
 
   const head = `<div class="topbar">
     <div><div class="eyebrow">System check</div><h1>Health</h1></div>
-    ${topbarTools(`<button class="btn primary" data-action="health-run"${busy ? ' disabled' : ''}>${busy ? 'Checking…' : 'Run now'}</button>`, healthAlert(runs))}
+    <button class="btn primary" data-action="health-run"${busy ? ' disabled' : ''}>${busy ? 'Checking…' : 'Run now'}</button>
   </div>`;
 
   return head + latestHtml(latest) + historyHtml(runs) + settingsHtml(store.state.healthSettings);

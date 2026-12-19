@@ -2,7 +2,7 @@
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { state } from '../app/js/store.js';
-import { render, summarize, describeSchedule, healthAlert } from '../app/js/screens-health.js';
+import { render, summarize, describeSchedule } from '../app/js/screens-health.js';
 
 const f = (area, severity, title, extra = {}) => ({ area, severity, code: 'x', title, detail: `${title} detail`, source: 'checker', ...extra });
 
@@ -124,15 +124,6 @@ test('history lists earlier runs with their counts', () => {
 test('summarize counts by severity and picks the worst', () => {
   assert.deepEqual(summarize([]), { bad: 0, warn: 0, worst: 'ok' });
   assert.deepEqual(summarize([f('data', 'warn', 'a'), f('repo', 'bad', 'b')]), { bad: 1, warn: 1, worst: 'bad' });
-});
-
-test('a warning or a failure is what lights the header gear', () => {
-  assert.equal(healthAlert([]), null);
-  assert.equal(healthAlert([{ status: 'done', created_at: '2026-12-01T00:00:00Z', findings: [] }]), null);
-  assert.equal(healthAlert([{ status: 'failed', created_at: '2026-12-01T00:00:00Z', findings: [], error: 'nope' }]), 'bad');
-  assert.equal(healthAlert([{ status: 'done', created_at: '2026-12-01T00:00:00Z', findings: [f('data', 'warn', 'look')] }]), 'warn');
-  assert.equal(healthAlert([{ status: 'done', created_at: '2026-12-01T00:00:00Z', findings: [f('data', 'bad', 'stop')] }]), 'bad');
-  assert.equal(healthAlert([{ status: 'running', created_at: '2020-01-01T00:00:00Z', findings: [] }]), 'bad');
 });
 
 test('the schedule reads as a sentence', () => {
