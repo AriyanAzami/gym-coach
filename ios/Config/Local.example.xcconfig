@@ -1,0 +1,3 @@
+// Copy this file to Local.xcconfig and replace the placeholders with your values.
+GYM_BUNDLE_PREFIX = com.yourname.gymcoach
+DEVELOPMENT_TEAM = YOUR_TEAM_ID

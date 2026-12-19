@@ -1,0 +1,4 @@
+GYM_BUNDLE_PREFIX = com.example.gymcoach
+DEVELOPMENT_TEAM =
+
+#include? "Local.xcconfig"
