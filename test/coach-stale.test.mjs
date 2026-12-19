@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { staleJobs, STALE_AFTER_MINUTES } from '../coach/lib/stale.mjs';
 
 const now = '2030-01-01T12:00:00Z';
@@ -22,6 +23,16 @@ test('staleJobs skips the current job and handles an empty list', () => {
   assert.deepEqual(staleJobs([], now, 40), []);
 });
 
-test('the stale threshold outlasts the 25 minute workflow timeout', () => {
-  assert.ok(STALE_AFTER_MINUTES > 25);
+test('the stale threshold outlasts the workflow timeout, so a slow run is never swept while alive', () => {
+  const yml = readFileSync('.github/workflows/coach.yml', 'utf8');
+  const timeout = Number(yml.match(/timeout-minutes:\s*(\d+)/)[1]);
+  assert.ok(STALE_AFTER_MINUTES > timeout, `${STALE_AFTER_MINUTES} is not above ${timeout}`);
+});
+
+test('the health check does not call a job stuck while the workflow may still be running it', async () => {
+  const yml = readFileSync('.github/workflows/coach.yml', 'utf8');
+  const timeout = Number(yml.match(/timeout-minutes:\s*(\d+)/)[1]);
+  const src = readFileSync('supabase/functions/health-check/checks.js', 'utf8');
+  const stuck = Number(src.match(/JOB_STUCK_MINUTES = (\d+)/)[1]);
+  assert.ok(stuck > timeout, `${stuck} is not above ${timeout}`);
 });

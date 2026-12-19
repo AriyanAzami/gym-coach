@@ -1,9 +1,10 @@
-/* Logging. The targets were frozen when the session started, so this screen
-   only records what actually happened: done as prescribed in one tap, or exact
-   numbers per set. */
+/* Logging. The targets were frozen when the session started. One exercise is
+   open: each set is logged with a tap, which starts the rest timer. Editing a
+   set opens the sheet, so a redraw never steals a cursor. */
 
 import * as store from './store.js';
-import { h, fmtLoad, fmtRest, toast, sheet, closeSheet, timer, wakeLock, unlockAudio, el, q, shrinkImage, singleFlight } from './ui.js';
+import { h, fmtLoad, fmtRest, toast, sheet, closeSheet, confirm, timer, wakeLock, unlockAudio, el, q, shrinkImage, singleFlight, topbarTools } from './ui.js';
+import { healthAlert } from './screens-health.js';
 import { nav } from './nav.js';
 import { sessionComplete, ymd, parseAppleWatchText, nextDayIndex, restForSlot } from './engine.js';
 
@@ -49,10 +50,86 @@ export function statusFor(detail, slots, rules) {
     : 'partial';
 }
 
-export function render(params = {}) {
+function logHead(session) {
+  const tools = topbarTools(
+    session ? `<div class="small muted">${h(session.date)}</div>` : '',
+    healthAlert(store.state.healthRuns),
+  );
+  const eyebrow = session ? `<div class="eyebrow">${h(session.status)}</div>` : '';
+  return `<div class="topbar"><div>${eyebrow}<h1>Log</h1></div>${tools}</div>`;
+}
+
+const finishedExercise = (x, done) => !isSkipped(x) && (x.target_sets ?? 0) > 0 && done.length >= x.target_sets;
+
+function summaryRow(x, done) {
+  return `<div class="exrow">
+    <div class="grow">
+      <div class="name">${h(nameOf(x.exercise_id))}</div>
+      <div class="sub">${done.length} of ${x.target_sets ?? '?'}</div>
+    </div>
+    <button class="btn sm ghost" type="button" data-action="edit-sets" data-id="${h(x.id)}">Edit</button>
+  </div>`;
+}
+
+function skippedCard(x, perHand) {
+  return `<div class="card">
+    <div class="card-title">
+      <div class="grow">
+        <div class="name">${h(nameOf(x.exercise_id))}</div>
+        <div class="sub">target ${x.target_sets} &times; ${x.target_reps} @ ${fmtLoad(x.target_weight, x.target_unit, perHand)}</div>
+      </div>
+      <span class="pill flag">skipped</span>
+    </div>
+    <button class="btn sm ghost" type="button" data-action="unskip-exercise" data-id="${h(x.id)}">Undo skip</button>
+  </div>`;
+}
+
+function focusCard(x, done, perHand, slot) {
+  const total = Math.max(x.target_sets ?? 0, 0, ...done.map((s) => s.set_no));
+  const checks = Array.from({ length: total }, (_, i) => {
+    const n = i + 1;
+    const s = done.find((row) => row.set_no === n);
+    if (s) {
+      return `<button class="setline done" type="button" data-action="edit-sets" data-id="${h(x.id)}">
+        <span class="set-check" aria-hidden="true"></span>
+        <span class="mono">${s.set_no}. ${fmtLoad(s.weight, s.unit, perHand)} × ${s.reps}${s.partial ? ' <span class="pill flag">partial</span>' : ''}</span>
+      </button>`;
+    }
+    return `<button class="setline" type="button" data-action="log-set" data-id="${h(x.id)}" data-set="${n}">
+      <span class="set-check" aria-hidden="true"></span>
+      <span class="grow">Set ${n}</span>
+      <span class="mono muted">${fmtLoad(x.target_weight, x.target_unit, perHand)} × ${h(x.target_reps)}</span>
+    </button>`;
+  }).join('');
+  const rest = slot?.rest_s ? `<button class="btn sm ghost" type="button" data-action="rest" data-s="${slot.rest_s}">Rest</button>` : '';
+  return `<div class="card">
+    <div class="name">${h(nameOf(x.exercise_id))}</div>
+    <div class="hero-load">${fmtLoad(x.target_weight, x.target_unit, perHand)}</div>
+    <p class="prescription">${x.target_sets} &times; ${h(x.target_reps)}${slot?.rest_s ? ` · rest ${fmtRest(slot.rest_s)}` : ''}</p>
+    ${checks}
+    <div class="row wrap">
+      <button class="btn sm ghost" type="button" data-action="edit-sets" data-id="${h(x.id)}">Edit sets</button>
+      <button class="btn sm" type="button" data-action="done-exercise" data-id="${h(x.id)}">Done as prescribed</button>
+      <button class="btn sm ghost" type="button" data-action="skip-exercise" data-id="${h(x.id)}">Skip</button>
+      ${rest}
+    </div>
+  </div>`;
+}
+
+function upcomingRow(x, perHand) {
+  return `<div class="exrow">
+    <div class="grow">
+      <div class="name">${h(nameOf(x.exercise_id))}</div>
+      <div class="sub">${x.target_sets} &times; ${h(x.target_reps)}</div>
+    </div>
+    <div class="target">${fmtLoad(x.target_weight, x.target_unit, perHand)}</div>
+  </div>`;
+}
+
+export function render() {
   const detail = store.state.sessionDetail;
   if (!detail?.session) {
-    return `<div class="topbar"><h1>Log</h1></div>
+    return `${logHead(null)}
       <div class="card">
         <h2>No session open</h2>
         <p class="muted">Start today's session from the Today screen, then log it here.</p>
@@ -61,67 +138,40 @@ export function render(params = {}) {
   }
 
   const session = detail.session;
-  const head = `<div class="topbar">
-    <div><div class="eyebrow">${h(session.status)}</div><h1>Log</h1></div>
-    <div class="small muted">${h(session.date)}</div>
-  </div>`;
-
+  const head = logHead(session);
   if (detail.exercises.length === 0) {
     return `${head}<div class="card"><h2>Nothing to log</h2>
       <p class="muted">This session has no exercises on it.</p></div>`;
   }
 
-  const rows = detail.exercises.map((x, idx) => {
-    const exercise = exerciseOf(x.exercise_id);
-    const perHand = exercise?.load_mode === 'per_hand';
-    const mine = setsOf(detail, x.id);
-    const done = mine.filter((s) => s.done);
-    const slot = store.state.slots.find((s) => s.id === x.slot_id);
-
-    if (isSkipped(x)) {
-      return `<div class="card">
-        <div class="card-title">
-          <span class="ex-num">${idx + 1}</span>
-          <div class="grow">
-            <h3>${h(nameOf(x.exercise_id))}</h3>
-            <div class="sub muted">target ${x.target_sets} &times; ${x.target_reps} @ ${fmtLoad(x.target_weight, x.target_unit, perHand)}</div>
-          </div>
-          <span class="pill flag">skipped</span>
-        </div>
-        <div class="row wrap" style="margin-top:10px">
-          <button class="btn sm ghost" data-action="unskip-exercise" data-id="${h(x.id)}">Undo skip</button>
-        </div>
-      </div>`;
-    }
-
-    const logged = done.length === 0
-      ? '<div class="sub muted">not logged yet</div>'
-      : done.map((s) => `<div class="sub mono">${s.set_no}. ${fmtLoad(s.weight, s.unit, perHand)} × ${s.reps}${s.partial ? ' <span class="pill flag">partial</span>' : ''}</div>`).join('');
-
-    return `<div class="card">
-      <div class="card-title">
-        <span class="ex-num">${idx + 1}</span>
-        <div class="grow">
-          <h3>${h(nameOf(x.exercise_id))}</h3>
-          <div class="sub muted">target ${x.target_sets} &times; ${x.target_reps} @ ${fmtLoad(x.target_weight, x.target_unit, perHand)}${slot ? ` · rest ${fmtRest(slot.rest_s)}` : ''}</div>
-        </div>
-        <span class="pill${done.length >= (x.target_sets ?? 0) && done.length > 0 ? ' must' : ''}">${done.length} of ${x.target_sets ?? '?'}</span>
-      </div>
-      ${logged}
-      <div class="row wrap" style="margin-top:10px">
-        <button class="btn sm" data-action="done-exercise" data-id="${h(x.id)}">Done as prescribed</button>
-        <button class="btn sm ghost" data-action="edit-sets" data-id="${h(x.id)}">Edit sets</button>
-        <button class="btn sm ghost" data-action="skip-exercise" data-id="${h(x.id)}">Skip</button>
-        ${slot?.rest_s ? `<button class="btn sm ghost" data-action="rest" data-s="${slot.rest_s}">Rest</button>` : ''}
-      </div>
-    </div>`;
-  }).join('');
+  const items = [...detail.exercises]
+    .sort((a, b) => a.position - b.position)
+    .map((x) => ({
+      x,
+      perHand: exerciseOf(x.exercise_id)?.load_mode === 'per_hand',
+      done: setsOf(detail, x.id).filter((s) => s.done),
+      slot: store.state.slots.find((s) => s.id === x.slot_id),
+    }));
+  const focusAt = items.findIndex((item) => !isSkipped(item.x) && !finishedExercise(item.x, item.done));
+  const doneRows = [];
+  const skipped = [];
+  const later = [];
+  let focus = '';
+  items.forEach((item, i) => {
+    if (isSkipped(item.x)) skipped.push(skippedCard(item.x, item.perHand));
+    else if (finishedExercise(item.x, item.done)) doneRows.push(summaryRow(item.x, item.done));
+    else if (i === focusAt) focus = focusCard(item.x, item.done, item.perHand, item.slot);
+    else later.push(upcomingRow(item.x, item.perHand));
+  });
 
   return `${head}
-    <button class="btn primary big full" data-action="done-all">Done as prescribed</button>
+    ${doneRows.length ? `<div class="card">${doneRows.join('')}</div>` : ''}
+    ${skipped.join('')}
+    ${focus}
+    ${later.length ? `<div class="card">${later.join('')}</div>` : ''}
+    <button class="btn full" type="button" data-action="done-all">Log all remaining</button>
     <div style="height:12px"></div>
-    ${rows}
-    <button class="btn big full" data-action="finish-session">Finish session</button>
+    <button class="btn big full" type="button" data-action="finish-session">Finish session</button>
     <div style="height:24px"></div>`;
 }
 
@@ -269,8 +319,20 @@ export function advanceRotation(rotation, days, session, status) {
   return { ...rotation, day_index: next, day_id: day?.id ?? null, day_name: day?.name ?? null };
 }
 
-/* Copies the frozen targets into real sets. The quickest honest log: it records
-   exactly what was prescribed, not a guess. */
+/* One prescribed set: the same row a full "done as prescribed" insert would write. */
+export function prescribedSet(x, setNo, newId = () => globalThis.crypto.randomUUID()) {
+  return {
+    id: newId(),
+    session_exercise_id: x.id,
+    set_no: setNo,
+    weight: x.target_weight,
+    unit: x.target_weight === null ? null : x.target_unit,
+    reps: x.target_reps,
+    partial: false,
+    done: true,
+  };
+}
+
 /* Pure: the sets "Done as prescribed" would insert. Skipped exercises are left
    alone and sets that already exist are never duplicated. */
 export function prescribedRows(sessionExercises, existingSets, newId = () => globalThis.crypto.randomUUID()) {
@@ -489,6 +551,8 @@ async function offerEarlierShots(sessionId) {
   }
 }
 
+const loggingSets = new Set();
+
 export const actions = {
   'done-all': async () => logPrescribed(store.state.sessionDetail.exercises),
 
@@ -500,10 +564,35 @@ export const actions = {
     startRestFor(x);
   },
 
+  'log-set': async (node) => {
+    unlockAudio();
+    const detail = store.state.sessionDetail;
+    const x = detail?.exercises.find((e) => e.id === node.dataset.id);
+    const setNo = Number(node.dataset.set);
+    const key = `${node.dataset.id}:${setNo}`;
+    if (!x || isSkipped(x) || !Number.isInteger(setNo) || setNo < 1 || loggingSets.has(key)) return;
+    if (setsOf(detail, x.id).some((s) => s.set_no === setNo)) {
+      sheet(setsEditor(x.id));
+      return;
+    }
+    loggingSets.add(key);
+    try {
+      await store.write({ table: 'sets', action: 'insert', row: prescribedSet(x, setNo) });
+      await reload();
+      startRestFor(x);
+    } finally {
+      loggingSets.delete(key);
+    }
+  },
+
   'skip-exercise': async (node) => {
     const x = store.state.sessionDetail.exercises.find((e) => e.id === node.dataset.id);
     if (!x) return;
-    for (const set of setsOf(store.state.sessionDetail, x.id)) {
+    const sets = setsOf(store.state.sessionDetail, x.id);
+    if (sets.length && !await confirm(`Skip ${nameOf(x.exercise_id)}?`,
+      `This will delete ${sets.length} logged set${sets.length === 1 ? '' : 's'}. Undo skip won’t restore them.`,
+      'Delete and skip', true)) return;
+    for (const set of sets) {
       await store.write({ table: 'sets', action: 'delete', id: set.id });
     }
     await store.write({ table: 'session_exercises', action: 'update', id: x.id, row: { deviation_note: SKIPPED_NOTE } });

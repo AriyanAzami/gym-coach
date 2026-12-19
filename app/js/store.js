@@ -72,8 +72,10 @@ export const state = {
   bodyTrend: [],
   sessions: [],
   jobs: [],
+  lastCheckin: null,
   journal: [],
   notes: [],
+  availability: [],
   decisions: [],
   bodyMetrics: [],
   sessionDetail: null,
@@ -179,7 +181,7 @@ const SNAPSHOT_KEY = 'gym-coach.snapshot';
 const SNAPSHOT_KEYS = [
   'rules', 'rulesVersion', 'manual', 'manualVersion', 'exercises', 'activeBlock', 'blocks',
   'days', 'slots', 'liftState', 'rotation', 'weeklyVolume', 'trainingRate', 'bodyTrend',
-  'sessions', 'jobs', 'notes', 'decisions', 'bodyMetrics', 'sessionDetail',
+  'sessions', 'jobs', 'lastCheckin', 'notes', 'availability', 'decisions', 'bodyMetrics', 'sessionDetail',
   'healthRuns', 'healthSettings',
 ];
 
@@ -269,8 +271,8 @@ async function loadFromServer() {
 
   const [
     documents, exercises, blocks, liftState, rotation,
-    weeklyVolume, trainingRate, bodyTrend, sessions, jobs, notes, decisions, bodyMetrics, journal,
-    healthRuns, healthSettings,
+    weeklyVolume, trainingRate, bodyTrend, sessions, jobs, notes, availability, decisions, bodyMetrics, journal,
+    healthRuns, healthSettings, lastCheckin,
   ] = await Promise.all([
     client().from('documents').select('*').order('version', { ascending: false }).then(rows),
     client().from('exercises').select('*').order('name').then(rows),
@@ -285,6 +287,7 @@ async function loadFromServer() {
     client().from('sessions').select('*').order('date', { ascending: false }).limit(365).then(rows),
     client().from('ai_jobs').select('*').order('created_at', { ascending: false }).limit(30).then(rows),
     client().from('coach_notes').select('*').order('created_at', { ascending: false }).limit(60).then(rows),
+    client().from('availability').select('*').order('starts_on').then(rows).catch(() => []),
     client().from('decisions').select('*').order('date', { ascending: false }).limit(40).then(rows),
     client().from('body_metrics').select('*').order('date', { ascending: false }).limit(120).then(rows),
     client().from('ai_jobs').select('*').eq('kind', 'ask').ilike('instructions', '%mode=journal%')
@@ -293,6 +296,10 @@ async function loadFromServer() {
     client().from('health_runs').select('*').order('created_at', { ascending: false }).limit(20)
       .then((r) => (r.error ? [] : r.data ?? [])),
     client().from('health_settings').select('*').maybeSingle()
+      .then((r) => (r.error ? null : r.data)),
+    // Outside the recent jobs, so a run of questions cannot hide the last check-in.
+    client().from('ai_jobs').select('*').eq('kind', 'checkin').eq('status', 'done')
+      .order('created_at', { ascending: false }).limit(1).maybeSingle()
       .then((r) => (r.error ? null : r.data)),
   ]);
 
@@ -331,7 +338,9 @@ async function loadFromServer() {
     bodyTrend,
     sessions,
     jobs,
+    lastCheckin,
     notes,
+    availability,
     decisions,
     bodyMetrics,
     journal,
@@ -455,7 +464,7 @@ const SESSION_DEFAULTS = {
 
 /* Applies a write to the in-memory state the screens render from, so a set
    logged with no signal shows the moment it is tapped. Covers the open
-   workout, the session list and weigh-ins; everything else waits for a load.
+   workout, the session list, availability and weigh-ins; everything else waits for a load.
    A replay over freshly loaded rows only fills in the open workout; it never
    makes a different session the open one. */
 export function mirror(s, op, { replay = false } = {}) {
@@ -505,6 +514,16 @@ export function mirror(s, op, { replay = false } = {}) {
       merge(detail.sets, op.id, op.row);
     } else if (op.action === 'delete') {
       detail.sets = detail.sets.filter((x) => x.id !== op.id);
+    }
+  } else if (op.table === 'availability') {
+    if (op.action === 'insert') {
+      const windows = [...(s.availability ?? [])];
+      for (const row of list) {
+        if (!has(windows, row.id)) windows.push(row);
+      }
+      s.availability = windows.sort((a, b) => a.starts_on.localeCompare(b.starts_on));
+    } else if (op.action === 'delete') {
+      s.availability = (s.availability ?? []).filter((w) => w.id !== op.id);
     }
   } else if (op.table === 'body_metrics' && op.action === 'insert' && Array.isArray(s.bodyMetrics)) {
     for (const row of list) {
@@ -579,7 +598,9 @@ export async function write(input) {
   const behind = outbox.size() > 0;
   // Shown before it is sent, so a slow network never hides a tapped set. A
   // rejection puts the screen back as it was.
-  const before = { sessions: structuredClone(state.sessions), sessionDetail: structuredClone(state.sessionDetail) };
+  const before = op.table === 'availability'
+    ? { availability: state.availability }
+    : { sessions: structuredClone(state.sessions), sessionDetail: structuredClone(state.sessionDetail) };
   mirror(state, op);
   emit('pending');
   if (state.online && !behind) {

@@ -3,7 +3,8 @@
    minimums, and the body-weight trend. */
 
 import * as store from './store.js';
-import { h, cleanText, fmtLoad, fmtDate, toast, sheet, closeSheet } from './ui.js';
+import { h, cleanText, fmtLoad, fmtDate, toast, sheet, closeSheet, topbarTools } from './ui.js';
+import { healthAlert } from './screens-health.js';
 import { nav } from './nav.js';
 import { line, bars, weightChart } from './charts.js';
 import { volumeVsTarget, ymd, isoWeekStart, addDays, toUnit } from './engine.js';
@@ -26,7 +27,10 @@ const BODY_RANGES = [
   { key: 'all', label: 'All time', days: null },
 ];
 
+const SEGMENTS = [['lifts', 'Lifts'], ['volume', 'Volume'], ['body', 'Body'], ['calendar', 'Calendar']];
+
 let currentState = {
+  segment: 'lifts',
   exerciseId: null,
   range: 'all',
   month: null,
@@ -35,6 +39,17 @@ let currentState = {
   bodyTrend: false,
   bodyAverage: false,
 };
+
+function segmentBar() {
+  return `<div class="segments" role="tablist" aria-label="Progress">${SEGMENTS.map(([key, label]) => {
+    const on = currentState.segment === key;
+    return `<button type="button" class="segment${on ? ' on' : ''}" data-action="progress-segment" data-segment="${key}" aria-pressed="${on}">${label}</button>`;
+  }).join('')}</div>`;
+}
+
+function lead(figure, change) {
+  return `<div class="lead"><div class="hero-load">${figure}</div>${change ? `<p class="lead-change">${change}</p>` : ''}</div>`;
+}
 
 /* Lifts worth charting: the ones with something logged. */
 const loggedLifts = () => (store.state.liftState ?? [])
@@ -139,11 +154,9 @@ function calendarCard(ym) {
     </button>`);
   }
 
+  const change = `${trainedCount === 1 ? 'workout' : 'workouts'} this month${avgMin ? ` · ${avgMin}` : ''}`;
   return `<div class="card">
-    <div class="card-title">
-      <div><div class="eyebrow">1 · Activity Log</div><h3>Training Calendar</h3></div>
-      <span class="small muted">${trainedCount} workout${trainedCount === 1 ? '' : 's'}${avgMin ? ` · ${avgMin}` : ''}</span>
-    </div>
+    ${lead(String(trainedCount), change)}
     <div class="cal-head">
       <button class="btn sm ghost" data-action="cal-month" data-month="${shiftMonth(ym, -1)}">&larr; Prev</button>
       <div class="cal-title">${h(fmtMonthTitle(ym))}</div>
@@ -163,7 +176,7 @@ function liftCard(exerciseId, rangeKey) {
   const lifts = loggedLifts();
   if (lifts.length === 0) {
     return `<div class="card">
-      <div class="card-title"><div><div class="eyebrow">2 · Strength</div><h3>Lifts</h3></div></div>
+      <h2>Lifts</h2>
       <p class="muted small">Nothing logged yet. Log a session and the chart appears here.</p>
     </div>`;
   }
@@ -178,18 +191,19 @@ function liftCard(exerciseId, rangeKey) {
   const rangeSpec = RANGES.find((r) => r.key === rangeKey) ?? RANGES.at(-1);
   const rangeButtons = `<div class="range-tabs">${RANGES.map((r) => `<button class="range-tab${r.key === rangeSpec.key ? ' on' : ''}" data-action="pick-range" data-range="${r.key}">${r.label}</button>`).join('')}</div>`;
 
-  if (rows === undefined) {
-    return `<div class="card">
-      <div class="card-title"><div><div class="eyebrow">2 · Strength</div><h3>Lift Progression</h3></div>${rangeButtons}</div>
-      <label>Exercise<select data-action="pick-lift">${options}</select></label>
-      <p class="muted small">Loading…</p>
-    </div>`;
-  }
+  const header = `<div class="card-title wrap"><h2>${h(picked.name)}</h2>${rangeButtons}</div>
+    <label>Lift<select data-action="pick-lift">${options}</select></label>`;
+  if (rows === undefined) return `<div class="card">${header}<p class="muted small">Loading…</p></div>`;
 
   const allExposures = exposures(rows);
   const cutoff = rangeSpec.days ? addDays(ymd(new Date()), -rangeSpec.days) : null;
-  const filtered = cutoff ? allExposures.filter((e) => e.date >= cutoff) : allExposures;
-  const shown = filtered.length > 0 ? filtered : allExposures;
+  const shown = cutoff ? allExposures.filter((e) => e.date >= cutoff) : allExposures;
+  if (shown.length === 0) {
+    return `<div class="card">${header}
+      <p class="muted small">No sessions in this range</p>
+      ${cutoff ? '<button class="btn sm" data-action="pick-range" data-range="all">Show all</button>' : ''}
+    </div>`;
+  }
 
   const chart = line(
     shown.map((e) => ({
@@ -200,23 +214,19 @@ function liftCard(exerciseId, rangeKey) {
     { title: picked.name },
   );
 
-  let kpiHtml = '';
-  let historyHtml = '';
-  if (shown.length > 0) {
-    const first = shown[0];
-    const last = shown.at(-1);
-    const best = shown.reduce((a, b) => (Number(b.weight) >= Number(a.weight) ? b : a), shown[0]);
-    const delta = Math.round(((Number(last.weight) || 0) - (Number(first.weight) || 0)) * 10) / 10;
-    const deltaSign = delta > 0 ? `+${delta}` : `${delta}`;
+  const first = shown[0];
+  const last = shown.at(-1);
+  const best = shown.reduce((a, b) => (Number(b.weight) >= Number(a.weight) ? b : a), first);
+  const delta = Math.round(((Number(last.weight) || 0) - (Number(first.weight) || 0)) * 10) / 10;
+  const deltaSign = delta > 0 ? `+${delta}` : `${delta}`;
 
-    kpiHtml = `<div class="meta-bar" style="margin-top:10px">
-      <span class="meta-chip">Latest: <b>${fmtLoad(last.weight, last.unit, perHand)}</b> (${h(last.reps.join('/'))})</span>
-      <span class="meta-chip">Best: <b>${fmtLoad(best.weight, best.unit, perHand)}</b></span>
-      ${shown.length > 1 ? `<span class="meta-chip">Change: <b>${deltaSign} ${h(last.unit ?? '')}</b> (${shown.length} sessions)</span>` : ''}
-    </div>`;
+  const change = shown.length > 1
+    ? `${deltaSign} ${h(last.unit ?? '')} · ${shown.length} sessions · best ${fmtLoad(best.weight, best.unit, perHand)}`
+    : h(fmtDate(last.date));
+  const leadHtml = lead(fmtLoad(last.weight, last.unit, perHand), change);
 
-    const recent = [...shown].reverse().slice(0, 12);
-    historyHtml = `<details style="margin-top:8px"><summary class="small muted">Session history (${shown.length} exposures)</summary>
+  const recent = [...shown].reverse().slice(0, 12);
+  const historyHtml = `<details style="margin-top:8px"><summary class="small muted">Session history (${shown.length} exposures)</summary>
       <table class="vol"><thead><tr><th>#</th><th>Date</th><th class="n">Top Load</th><th class="n">Reps per Set</th></tr></thead>
       <tbody>${recent.map((e, idx) => `<tr>
         <td class="mono muted">${shown.length - idx}</td>
@@ -225,13 +235,11 @@ function liftCard(exerciseId, rangeKey) {
         <td class="n">${h(e.reps.filter((r) => r !== null && r !== undefined).join(' / '))}</td>
       </tr>`).join('')}</tbody></table>
     </details>`;
-  }
 
   return `<div class="card">
-    <div class="card-title"><div><div class="eyebrow">2 · Strength</div><h3>Lift Progression</h3></div>${rangeButtons}</div>
-    <label>Lift<select data-action="pick-lift">${options}</select></label>
+    ${header}
+    ${leadHtml}
     ${chart}
-    ${kpiHtml}
     ${historyHtml}
   </div>`;
 }
@@ -241,7 +249,7 @@ function volumeCard() {
   const thisWeek = (store.state.weeklyVolume ?? []).filter((r) => r.week_start === week);
   const rows = volumeVsTarget({ weeklyVolume: thisWeek, rules: store.state.rules });
   if (rows.length === 0) {
-    return `<div class="card"><div class="card-title"><div><div class="eyebrow">3 · Hypertrophy</div><h3>Sets this week</h3></div></div>
+    return `<div class="card"><h2>Volume</h2>
       <p class="muted small">No rules document yet, so there is nothing to measure against.</p></div>`;
   }
 
@@ -266,11 +274,10 @@ function volumeCard() {
       </tr>`;
   }).join('')}</tbody></table></details>`;
 
+  const shortMuscles = rows.length - metCount;
   return `<div class="card">
-    <div class="card-title">
-      <div><div class="eyebrow">3 · Weekly Volume</div><h3>Muscle Targets</h3></div>
-      <span class="small muted">${metCount} of ${rows.length} met</span>
-    </div>
+    <h2>This week</h2>
+    ${lead(`${metCount} of ${rows.length}`, shortMuscles === 0 ? 'on target' : `${shortMuscles} short`)}
     ${chart}${table}
   </div>`;
 }
@@ -307,7 +314,7 @@ function bodyCard() {
   const rangeSpec = BODY_RANGES.find((r) => r.key === currentState.bodyRange) ?? BODY_RANGES.at(-1);
   const trendOn = currentState.bodyTrend === true;
   const averageOn = currentState.bodyAverage === true;
-  const head = `<div class="card-title"><div><div class="eyebrow">4 · Composition</div><h3>Body weight</h3></div></div>${weightActions(unit, rangeSpec.key, trendOn, averageOn)}`;
+  const head = `<div class="card-title"><h2>Body weight</h2></div>${weightActions(unit, rangeSpec.key, trendOn, averageOn)}`;
   const trend = [...(store.state.bodyTrend ?? [])]
     .sort((a, b) => String(a.week_start).localeCompare(String(b.week_start)));
   const allPoints = weightPoints(store.state.bodyMetrics, trend, unit);
@@ -328,17 +335,15 @@ function bodyCard() {
   const chart = points.length === 0
     ? `<p class="muted small">No weigh-ins in the last ${h(rangeSpec.label.toLowerCase())}.</p>`
     : weightChart(points, { title: 'Logged weigh-ins', unit, trend: trendOn, average: averageOn });
-  const now = latestPoint
-    ? `<div class="body-now"><span class="body-now-num">${h(latestPoint.y.toFixed(1))}</span> <span class="muted">${unit} · ${h(fmtDate(latestPoint.date))}</span></div>`
-    : '';
   const rateLine = rateKg === null
-    ? '<span class="muted">not enough weeks for a rate yet</span>'
+    ? 'not enough weeks for a rate yet'
     : `${h(toUnit(rateKg, 'kg', unit))} ${unit}/week over 3 weeks${
       inBand === null ? '' : inBand ? ' · <span class="pill must">in band</span>' : ' · <span class="pill flag">outside band</span>'}`;
+  const figure = latestPoint
+    ? lead(`${h(latestPoint.y.toFixed(1))} ${unit}`, `${rateLine}${latestPoint.date ? ` · ${h(fmtDate(latestPoint.date))}` : ''}`)
+    : '';
 
-  return `<div class="card">${head}${now}${chart}
-    <div class="small" style="margin-top:8px">${rateLine}</div>
-  </div>`;
+  return `<div class="card">${head}${figure}${chart}</div>`;
 }
 
 /* The Apple Watch numbers saved with a session, or a way to add them. */
@@ -415,6 +420,7 @@ export function dayDetailSheet(session, detail) {
 }
 
 export function render(params = {}) {
+  if (SEGMENTS.some(([key]) => key === params.segment)) currentState.segment = params.segment;
   if (params.exerciseId !== undefined) currentState.exerciseId = params.exerciseId;
   if (params.range !== undefined) currentState.range = params.range;
   if (params.month !== undefined) currentState.month = params.month;
@@ -425,14 +431,16 @@ export function render(params = {}) {
 
   const ym = currentState.month ?? defaultMonth();
   const head = `<div class="topbar">
-    <div><div class="eyebrow">Trends &amp; History</div><h1>Progress</h1></div>
-    <div class="small muted">${store.state.trainingRate?.per_week_4w ?? '—'}/week (4wk)</div>
+    <div><div class="eyebrow">History</div><h1>Progress</h1></div>
+    ${topbarTools(`<div class="small muted">${store.state.trainingRate?.per_week_4w ?? '—'}/week (4wk)</div>`, healthAlert(store.state.healthRuns))}
   </div>`;
-  return head
-    + calendarCard(ym)
-    + liftCard(currentState.exerciseId, currentState.range)
-    + volumeCard()
-    + bodyCard();
+  const section = {
+    lifts: liftCard(currentState.exerciseId, currentState.range),
+    volume: volumeCard(),
+    body: bodyCard(),
+    calendar: calendarCard(ym),
+  }[currentState.segment] ?? liftCard(currentState.exerciseId, currentState.range);
+  return head + segmentBar() + section;
 }
 
 /* The chart for one lift is a separate read, so it is fetched when the screen
@@ -453,6 +461,10 @@ export async function mount(params = {}) {
 }
 
 export const actions = {
+  'progress-segment': (node) => {
+    if (SEGMENTS.some(([key]) => key === node.dataset.segment)) currentState.segment = node.dataset.segment;
+    nav.go('progress', { ...currentState });
+  },
   'pick-lift': (node) => {
     currentState.exerciseId = node.value;
     nav.go('progress', { ...currentState, exerciseId: node.value });

@@ -154,3 +154,47 @@ test('a skipped exercise is flagged so the coach can tell it from a missing log'
   const ex = buildContext(data, job()).sessions[0].exercises[0];
   assert.equal(ex.skipped, true);
 });
+
+test('the context carries body status, availability, recent body metrics and the block coverage', () => {
+  const data = rows({
+    availability: [
+      { id: 'a-1', starts_on: '2026-12-01', ends_on: '2026-12-20', sessions_per_week: null, max_session_min: null, reason: 'exams' },
+    ],
+    bodyMetrics: [{ id: 'bm-1', date: '2026-11-02', weight: 70.4, unit: 'kg', waist_note: 'same', arm_cm: 30, notes: null }],
+  });
+  const ctx = buildContext(data, job({ created_at: '2026-11-30T10:00:00Z' }));
+  assert.equal(ctx.today, '2026-11-30');
+  assert.equal(ctx.body_status.latest_kg, 70.4);
+  assert.equal(ctx.body_status.verdict, 'in_band');
+  assert.deepEqual(ctx.availability, [
+    { starts_on: '2026-12-01', ends_on: '2026-12-20', sessions_per_week: null, max_session_min: null, reason: 'exams' },
+  ]);
+  assert.deepEqual(ctx.body_metrics, [{ date: '2026-11-02', weight: 70.4, unit: 'kg', waist_note: 'same', arm_cm: 30, notes: null }]);
+  assert.ok(Array.isArray(ctx.current_block_coverage));
+});
+
+test('a context built before the availability table exists still works', () => {
+  const ctx = buildContext(rows(), job());
+  assert.deepEqual(ctx.availability, []);
+  assert.deepEqual(ctx.body_metrics, []);
+});
+
+test('every top-level query the coach runs with the service key is scoped to the job owner', () => {
+  const src = readFileSync('coach/context.mjs', 'utf8');
+  const body = src.slice(src.indexOf('async function fetchAll'), src.indexOf('async function sweepStale'));
+  const children = ['block_days', 'block_slots', 'session_exercises', 'sets'];
+  const calls = [...body.matchAll(/from\('(\w+)'\)([^;]*?)\.then/gs)];
+  assert.ok(calls.length >= 12, `only ${calls.length} queries found`);
+  for (const [, table, chain] of calls) {
+    if (children.includes(table)) continue;
+    assert.match(chain, /\.eq\('user_id', uid\)/, `${table} is not scoped to the job owner`);
+  }
+});
+
+test('the context carries the planning rate the validator judges at', () => {
+  const sessions = ['2026-11-03', '2026-11-10', '2026-11-17', '2026-11-24']
+    .map((date, i) => ({ id: `p-${i}`, date, kind: 'training', status: 'done' }));
+  const ctx = buildContext(rows({ sessions }), job({ created_at: '2026-11-30T10:00:00Z' }));
+  assert.equal(ctx.planning_rate.observed, 1);
+  assert.equal(ctx.planning_rate.rate, 1);
+});

@@ -8,9 +8,10 @@
 
 import * as store from './store.js';
 import {
-  h, cleanText, markdown, fmtDate, fmtDuration, fmtTokens,
-  extractJobMeta, encodeJobPrompt, parseJobPrompt, toast, el,
+  h, cleanText, markdown, fmtDate,
+  extractJobMeta, encodeJobPrompt, parseJobPrompt, toast, el, telemetryLine, topbarTools,
 } from './ui.js';
+import { healthAlert } from './screens-health.js';
 import { nav } from './nav.js';
 
 export const isJournalJob = (job) => parseJobPrompt(job?.instructions).mode === 'journal';
@@ -28,16 +29,6 @@ const turnsOldestFirst = () => [...journalJobs(store.state.journal ?? [])]
 
 const pending = (turns) => turns.some((t) => t.status === 'queued' || t.status === 'running');
 
-function chips(meta) {
-  return [
-    `<span class="meta-chip accent"><b>Model</b> ${h(meta.modelLabel)}</span>`,
-    `<span class="meta-chip"><b>Effort</b> ${h(meta.effortLabel)}</span>`,
-    meta.write ? '<span class="meta-chip warn"><b>Changes allowed</b></span>' : '',
-    meta.durationS != null ? `<span class="meta-chip"><b>Thinking time</b> ${h(fmtDuration(meta.durationS))}</span>` : '',
-    meta.totalTokens != null ? `<span class="meta-chip"><b>Tokens</b> ${h(fmtTokens(meta.totalTokens))}</span>` : '',
-  ].filter(Boolean).join('');
-}
-
 function turnHtml(job) {
   const meta = extractJobMeta(job);
   const asked = `<div class="card">
@@ -49,8 +40,8 @@ function turnHtml(job) {
   if (job.status === 'done') {
     reply = `<div class="card">
       <div class="card-title"><h3>Coach</h3></div>
-      <div class="meta-bar">${chips(meta)}</div>
-      ${meta.body ? markdown(meta.body) : '<p class="muted small">No reply.</p>'}
+      ${telemetryLine(meta)}
+      ${meta.body ? `<div class="prose">${markdown(meta.body)}</div>` : '<p class="muted small">No reply.</p>'}
     </div>`;
   } else if (job.status === 'failed') {
     reply = `<div class="banner bad"><b>No reply</b> (${h(meta.modelLabel)}) — ${h(job.error ?? 'no reason given')}</div>`;
@@ -88,11 +79,11 @@ function composer(busy) {
   </div>`;
 }
 
-export function render() {
+export function render(params = {}) {
   const turns = turnsOldestFirst();
-  const head = `<div class="topbar">
+  const head = params.embedded ? '' : `<div class="topbar">
     <div><div class="eyebrow">Talk it through</div><h1>Journal</h1></div>
-    <div class="small muted">${turns.length} ${turns.length === 1 ? 'message' : 'messages'}</div>
+    ${topbarTools(`<div class="small muted">${turns.length} ${turns.length === 1 ? 'message' : 'messages'}</div>`, healthAlert(store.state.healthRuns))}
   </div>`;
 
   const body = turns.length === 0

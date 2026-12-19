@@ -211,3 +211,15 @@ test('repo findings: a failing test run is bad, failing coach runs warn, unreada
   assert.equal(find(repoFindings({ test: null, coach }), 'coach_runs_failing').severity, 'warn');
   assert.equal(find(repoFindings({ error: 'GitHub returned 403' }), 'repo_unreadable').area, 'repo');
 });
+
+test('the effort-trend deload trigger becomes a finding instead of crashing the check', () => {
+  const sessions = [7, 8, 9].map((effort, i) => ({
+    id: `s-${i}`, date: `2026-11-0${i + 3}`, kind: 'training', status: 'done', effort_1_10: effort,
+  }));
+  const liftState = [
+    { name: 'Bench press', active: true, stall_count: 0, last_weight_delta: -5 },
+    { name: 'Row', active: true, stall_count: 0, last_weight_delta: -5 },
+  ];
+  const findings = runChecks(base({ weeklyVolume: fullVolume('2026-11-02'), sessions, liftState }));
+  assert.ok(find(findings, 'deload_effort_trend'));
+});

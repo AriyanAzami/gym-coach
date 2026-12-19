@@ -9,8 +9,9 @@
 import * as store from './store.js';
 import {
   h, cleanText, markdown, fmtDuration, fmtTokens, extractJobMeta, encodeJobPrompt,
-  toast, sheet, closeSheet, confirm, el, getTheme, setTheme,
+  toast, sheet, closeSheet, confirm, el, getTheme, setTheme, topbarTools,
 } from './ui.js';
+import { healthAlert } from './screens-health.js';
 import { nav } from './nav.js';
 import { validateRulesWith } from './rules-check.js';
 
@@ -37,7 +38,7 @@ function targetJobBanner(target) {
   if (job.status === 'done' && meta.body) {
     return `<details style="margin-top:10px" open>
       <summary class="small muted">Latest AI revision (${h(meta.modelLabel)}${meta.durationS != null ? ` · ${h(fmtDuration(meta.durationS))}` : ''}${meta.totalTokens != null ? ` · ${h(fmtTokens(meta.totalTokens))} tok` : ''})</summary>
-      <div style="margin-top:8px">${markdown(meta.body)}</div>
+      <div class="prose" style="margin-top:8px">${markdown(meta.body)}</div>
     </details>`;
   }
   return '';
@@ -126,11 +127,11 @@ function manualCard() {
       <h3>2 · Coaching Manual</h3>
       <span class="small muted">${store.state.manualVersion ? `version ${store.state.manualVersion}` : 'none'}</span>
     </div>
-    <p class="small muted">Prose the coach treats as binding, alongside the rules.</p>
+    <p class="small muted">The coach follows your manual. If your logs suggest a better option, the coach explains why.</p>
     ${rawManual ? `<details style="margin-bottom:10px" open>
       <summary class="small muted">Formatted preview</summary>
       <div style="margin-top:8px;padding:12px;background:var(--bg2);border-radius:var(--radius-sm);border:1px solid var(--line)">
-        ${markdown(rawManual)}
+        <div class="prose">${markdown(rawManual)}</div>
       </div>
     </details>` : ''}
     <label>Edit Markdown<textarea id="manual-md" rows="10" spellcheck="false">${h(rawManual)}</textarea></label>
@@ -199,6 +200,7 @@ function exercisesCard() {
 export function render() {
   const head = `<div class="topbar">
     <div><div class="eyebrow">Your setup</div><h1>Settings</h1></div>
+    ${topbarTools('', healthAlert(store.state.healthRuns))}
   </div>`;
 
   const theme = getTheme();

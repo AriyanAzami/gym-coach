@@ -388,6 +388,113 @@ export function plannedWeeklyVolume({ days, slots, exercises, rules, perWeekRate
   });
 }
 
+/* Per muscle group in rules.coverage: direct weekly sets and how many sessions
+   a week train the group directly, at the same observed rate and with the same
+   cycle scaling as plannedWeeklyVolume. Only primary muscles count, because a
+   region trained only as a secondary muscle has in effect been dropped. */
+export function plannedGroupCoverage({ days, slots, exercises, rules, perWeekRate }) {
+  const groups = rules?.coverage?.groups;
+  const dayCount = (days ?? []).length;
+  if (!groups || dayCount === 0) return [];
+
+  const byId = new Map((exercises ?? []).map((e) => [e.id, e]));
+  const rate = perWeekRate > 0 ? perWeekRate : dayCount;
+  const scale = rate / dayCount;
+  const round = (n) => Math.round(n * 100) / 100;
+
+  return Object.entries(groups).map(([group, spec]) => {
+    const muscles = new Set(spec.muscles ?? []);
+    let perCycle = 0;
+    const daysHit = new Set();
+    for (const slot of slots ?? []) {
+      const exercise = byId.get(slot.exercise_id) ?? slot.exercise ?? null;
+      if (!exercise || !muscles.has(exercise.primary_muscle)) continue;
+      perCycle += Number(slot.sets) || 0;
+      daysHit.add(slot.day_id);
+    }
+    const sets = round(perCycle * scale);
+    const frequency = round(daysHit.size * scale);
+    const minSets = spec.min_weekly_sets ?? 0;
+    const minFrequency = spec.min_weekly_frequency ?? 0;
+    return {
+      group,
+      sets,
+      frequency,
+      min_weekly_sets: minSets,
+      min_weekly_frequency: minFrequency,
+      shortBySets: Math.max(0, round(minSets - sets)),
+      shortByFrequency: Math.max(0, round(minFrequency - frequency)),
+    };
+  });
+}
+
+/* The sessions a week a new plan should be judged at. Observed over the same
+   four weeks as the training_rate view, but days inside a no-training window
+   are taken out of the denominator, so a planned break does not read as low
+   attendance. An availability window that starts within the next four weeks
+   with a session cap lowers the rate further. With under a week of trainable
+   days there is nothing to observe, and the rate is null. */
+export function planningRate({ sessions, availability, today }) {
+  if (!today) return null;
+  const windows = availability ?? [];
+  const resting = (date) => windows.some((w) => w.sessions_per_week === null
+    && w.starts_on <= date && date <= w.ends_on);
+
+  const from = addDays(today, -28);
+  const trainable = [];
+  for (let d = from; d < today; d = addDays(d, 1)) if (!resting(d)) trainable.push(d);
+  const trainableSet = new Set(trainable);
+  const count = (sessions ?? []).filter((s) => s.kind === 'training'
+    && (s.status === 'done' || s.status === 'partial') && trainableSet.has(s.date)).length;
+  const observed = trainable.length >= 7 ? Math.round((count / (trainable.length / 7)) * 100) / 100 : null;
+
+  const horizon = addDays(today, 28);
+  const caps = windows
+    .filter((w) => typeof w.sessions_per_week === 'number' && w.ends_on >= today && w.starts_on < horizon)
+    .map((w) => w.sessions_per_week);
+  const cap = caps.length > 0 ? Math.min(...caps) : null;
+
+  const rate = observed === null ? cap : cap === null ? observed : Math.min(observed, cap);
+  return { observed, cap, rate };
+}
+
+/* Where body weight stands against the nutrition rules: the latest weekly
+   average, the latest three-week rate, which side of the gain band it falls on,
+   and the daily protein target at the current weight. body_trend is in kg. */
+export function bodyStatus({ bodyTrend, rules }) {
+  const weeks = [...(bodyTrend ?? [])]
+    .filter((w) => w.avg_weight !== null && w.avg_weight !== undefined)
+    .sort((a, b) => String(a.week_start).localeCompare(String(b.week_start)));
+  if (weeks.length === 0) return null;
+
+  const latest = weeks.at(-1);
+  const rated = weeks.filter((w) => w.rate_3w !== null && w.rate_3w !== undefined).at(-1) ?? null;
+  const latestKg = Number(latest.avg_weight);
+  const rate = rated ? Number(rated.rate_3w) : null;
+  const band = rules?.nutrition?.gain_band_kg_per_week ?? null;
+  const perKg = rules?.nutrition?.protein_g_per_kg ?? null;
+
+  // body_trend only has a rate when a week three weeks earlier was logged, so
+  // an older rate must not be read as describing this week's weight.
+  const fresh = rated !== null && String(rated.week_start) >= addDays(String(latest.week_start), -7);
+  let verdict = rated !== null && !fresh ? 'stale_rate' : 'not_enough_data';
+  if (fresh && Array.isArray(band)) {
+    if (rate < band[0]) verdict = 'below_band';
+    else if (rate > band[1]) verdict = 'above_band';
+    else verdict = 'in_band';
+  }
+
+  return {
+    latest_kg: latestKg,
+    latest_week_start: latest.week_start,
+    rate_kg_per_week: rate,
+    rate_week_start: rated?.week_start ?? null,
+    band_kg_per_week: band,
+    verdict,
+    protein_g_per_day: perKg ? Math.round(perKg * latestKg) : null,
+  };
+}
+
 /* Parses Apple Fitness / Apple Watch workout text (from iOS Live Text OCR, an
    iOS Shortcut, or a quick paste) into the finish-session fields. Handles one
    or two screenshots concatenated in any order. */
@@ -491,6 +598,22 @@ export function parseAppleWatchText(raw) {
   }
 
   return out;
+}
+
+/* A reminder, not a schedule: the owner still runs the check-in, and adds what
+   only they know. A new block counts as a review, so it resets the clock. */
+export function checkinDue({ jobs, activeBlock, rules, today }) {
+  const every = rules?.checkin?.reminder_days;
+  if (typeof every !== 'number' || !today) return null;
+  const checkins = (jobs ?? []).filter((j) => j?.kind === 'checkin');
+  if (checkins.some((j) => j.status === 'queued' || j.status === 'running')) return null;
+  const dates = checkins.filter((j) => j.status === 'done')
+    .map((j) => String(j.finished_at ?? j.created_at ?? '').slice(0, 10));
+  if (activeBlock) dates.push(String(activeBlock.starts_on ?? activeBlock.created_at ?? '').slice(0, 10));
+  const since = dates.filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)).sort().at(-1);
+  if (!since) return null;
+  const days = Math.round((parseYmd(today) - parseYmd(since)) / 86400000);
+  return days >= every ? { since, days, every } : null;
 }
 
 /* Whether the rules call for a deload now. Reads the triggers from

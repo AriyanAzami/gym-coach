@@ -85,8 +85,8 @@ const writeCtx = (write) => ({ job: { mode: 'journal', write } });
 
 test('journal writes are ignored unless the owner allowed changes', () => {
   const raw = { notes: ['keep an eye on the hip'], decisions: [{ title: 'Drop lunges', body: 'knee' }] };
-  assert.deepEqual(journalWrites(raw, writeCtx(false)), { notes: [], decisions: [] });
-  assert.deepEqual(journalWrites(raw, { job: { mode: null, write: true } }), { notes: [], decisions: [] });
+  assert.deepEqual(journalWrites(raw, writeCtx(false)), { notes: [], decisions: [], availability: [] });
+  assert.deepEqual(journalWrites(raw, { job: { mode: null, write: true } }), { notes: [], decisions: [], availability: [] });
 });
 
 test('allowed journal writes are cleaned, bounded and limited to notes and decisions', () => {
@@ -100,8 +100,8 @@ test('allowed journal writes are cleaned, bounded and limited to notes and decis
   assert.equal(out.notes.length, 2);
   assert.ok(out.notes[1].length <= 1000);
   assert.deepEqual(out.decisions, [{ title: 'Drop lunges', body: 'knee' }, { title: 't', body: null }]);
-  assert.deepEqual(Object.keys(out).sort(), ['decisions', 'notes']);
-  assert.deepEqual(journalWrites('nonsense', writeCtx(true)), { notes: [], decisions: [] });
+  assert.deepEqual(Object.keys(out).sort(), ['availability', 'decisions', 'notes']);
+  assert.deepEqual(journalWrites('nonsense', writeCtx(true)), { notes: [], decisions: [], availability: [] });
 });
 
 function reset(over = {}) {
@@ -183,9 +183,40 @@ test('the Coach screen leaves journal turns to the Journal', () => {
   assert.doesNotMatch(renderCoach(), /journal answer/);
 });
 
-test('the Journal tab is wired into the shell', () => {
-  assert.match(readFileSync('app/index.html', 'utf8'), /data-tab="journal"/);
+test('the Journal segment is inside Coach and the shell still loads it', () => {
+  assert.match(readFileSync('app/js/screens-coach.js', 'utf8'), /btn\('journal', 'Journal'\)/);
   assert.match(readFileSync('app/js/app.js', 'utf8'), /screens-journal\.js/);
   assert.match(readFileSync('app/sw.js', 'utf8'), /\.\/js\/screens-journal\.js/);
   assert.match(readFileSync('.github/workflows/coach.yml', 'utf8'), /journal/);
+  assert.doesNotMatch(readFileSync('app/index.html', 'utf8'), /data-tab="journal"/);
+});
+
+test('a journal turn can record an availability window, and malformed windows are dropped', () => {
+  const out = journalWrites({
+    availability: [
+      { starts_on: '2026-12-01', ends_on: '2026-12-20', sessions_per_week: null, reason: '  exams  ' },
+      { starts_on: '2026-12-21', ends_on: '2027-01-04', sessions_per_week: 2, max_session_min: 45, reason: 'holidays' },
+      { starts_on: '2026-12-20', ends_on: '2026-12-01', reason: 'backwards' },
+      { starts_on: 'soon', ends_on: '2026-12-01', reason: 'bad date' },
+      { starts_on: '2026-12-01', ends_on: '2026-12-02', sessions_per_week: 99, reason: 'too many' },
+    ],
+  }, writeCtx(true));
+  assert.deepEqual(out.availability, [
+    { starts_on: '2026-12-01', ends_on: '2026-12-20', sessions_per_week: null, max_session_min: null, reason: 'exams' },
+    { starts_on: '2026-12-21', ends_on: '2027-01-04', sessions_per_week: 2, max_session_min: 45, reason: 'holidays' },
+  ]);
+});
+
+test('availability writes need an explicit session count, real calendar dates, and treat zero as a full break', () => {
+  const out = journalWrites({
+    availability: [
+      { starts_on: '2026-12-01', ends_on: '2026-12-05', reason: 'no count given' },
+      { starts_on: '2026-02-30', ends_on: '2026-03-02', sessions_per_week: null, reason: 'no such day' },
+      { starts_on: '2026-12-01', ends_on: '2026-12-05', sessions_per_week: 0, reason: 'zero' },
+    ],
+  }, writeCtx(true));
+  assert.deepEqual(out.availability, [
+    { starts_on: '2026-12-01', ends_on: '2026-12-05', sessions_per_week: null, max_session_min: null, reason: 'zero' },
+  ]);
+  assert.equal(out.dropped, 2);
 });

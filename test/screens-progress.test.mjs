@@ -2,7 +2,7 @@
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { state } from '../app/js/store.js';
-import { render, weightPoints } from '../app/js/screens-progress.js';
+import { render, weightPoints, actions } from '../app/js/screens-progress.js';
 import rulesExample from '../supabase/seed/rules.example.json' with { type: 'json' };
 import { isoWeekStart, ymd, addDays } from '../app/js/engine.js';
 
@@ -47,7 +47,10 @@ function reset(over = {}) {
   });
 }
 
-beforeEach(() => reset());
+beforeEach(() => {
+  reset();
+  actions['progress-segment']({ dataset: { segment: 'lifts' } });
+});
 
 test('an exercise picker lists the lifts with history', () => {
   const html = render({});
@@ -64,6 +67,20 @@ test('the lift chart is drawn for the picked exercise', () => {
   assert.match(html, /<svg/);
   assert.match(html, /175 lb/, 'the first point is labelled');
   assert.match(html, /190 lb/, 'the last point is labelled');
+  assert.ok(html.indexOf('hero-load') < html.indexOf('<svg class="chart'), 'the latest figure sits above the chart');
+});
+
+test('progress opens on Lifts and the other segments are one tap away', () => {
+  const html = render({});
+  assert.match(html, /data-action="progress-segment" data-segment="lifts"[^>]*aria-pressed="true"/);
+  assert.match(html, /data-segment="volume"/);
+  assert.match(html, /data-segment="body"/);
+  assert.match(html, /data-segment="calendar"/);
+  assert.doesNotMatch(html, /class="bar-fill/);
+  assert.doesNotMatch(html, /cal-grid/);
+  const calendar = render({ segment: 'calendar' });
+  assert.match(calendar, /cal-grid/);
+  assert.ok(calendar.indexOf('hero-load') < calendar.indexOf('cal-grid'));
 });
 
 test('one point per session, not one per set', () => {
@@ -74,20 +91,31 @@ test('one point per session, not one per set', () => {
   assert.equal([...figure.matchAll(/class="dot"/g)].length, 3, 'two sets on one day are one exposure');
 });
 
+test('an empty lift range only shows older sessions after Show all', () => {
+  const old = { ...HISTORY[0], date: addDays(ymd(new Date()), -90) };
+  reset({ liftHistory: { 'ex-1': [old] } });
+  const html = render({ exerciseId: 'ex-1', range: '8w' });
+  assert.match(html, /No sessions in this range/);
+  assert.match(html, /data-action="pick-range" data-range="all">Show all/);
+  assert.doesNotMatch(html, /175 lb|Session history/);
+  actions['pick-range']({ dataset: { range: 'all' } });
+  assert.match(render(), /175 lb/);
+});
+
 test('weekly volume is drawn as bars against the minimum', () => {
-  const html = render({});
+  const html = render({ segment: 'volume' });
   assert.match(html, /class="bar-fill/);
   assert.match(html, /short 4/, 'chest logged 6 against a minimum of 10');
 });
 
 test('the body weight trend is drawn with its rate', () => {
-  const html = render({});
+  const html = render({ segment: 'body' });
   assert.match(html, /70\.4/);
   assert.match(html, /0\.13/);
 });
 
 test('a table view of the volume numbers is available', () => {
-  assert.match(render({}), /<table/);
+  assert.match(render({ segment: 'volume' }), /<table/);
 });
 
 test('no lift history at all says so instead of drawing an empty chart', () => {
@@ -98,7 +126,7 @@ test('no lift history at all says so instead of drawing an empty chart', () => {
 
 test('no body metrics says so', () => {
   reset({ bodyTrend: [] });
-  assert.match(render({}), /no weigh-ins/i);
+  assert.match(render({ segment: 'body' }), /no weigh-ins/i);
 });
 
 test('a hostile exercise name cannot inject markup', () => {
@@ -128,7 +156,7 @@ const WEIGHINS = [
 
 test('the body weight card shows kg by default with a kg/lb switch', () => {
   reset({ bodyMetrics: WEIGHINS });
-  const html = render({});
+  const html = render({ segment: 'body' });
   assert.match(html, /data-action="body-unit" data-unit="kg"[^>]*aria-pressed="true"/);
   assert.match(html, /data-action="body-unit" data-unit="lb"[^>]*aria-pressed="false"/);
   assert.match(html, /chart-hover/);
@@ -137,11 +165,11 @@ test('the body weight card shows kg by default with a kg/lb switch', () => {
 
 test('switching to lb converts every reading and the rate', () => {
   reset({ bodyMetrics: WEIGHINS });
-  const html = render({ bodyUnit: 'lb' });
+  const html = render({ segment: 'body', bodyUnit: 'lb' });
   assert.match(html, /data-unit="lb"[^>]*aria-pressed="true"/);
   assert.match(html, /203\.\d lb/);
   assert.doesNotMatch(html, /92\.2 kg/);
-  render({ bodyUnit: 'kg' });
+  render({ segment: 'body', bodyUnit: 'kg' });
 });
 
 test('weightPoints keeps one reading per day, oldest first, converted', () => {
@@ -153,7 +181,7 @@ test('weightPoints keeps one reading per day, oldest first, converted', () => {
 
 test('with no individual weigh-ins the weekly averages are charted', () => {
   reset({ bodyMetrics: [] });
-  assert.match(render({ bodyUnit: 'kg' }), /70\.4 kg/);
+  assert.match(render({ segment: 'body', bodyUnit: 'kg' }), /70\.4 kg/);
 });
 
 test('the time frame dropdown filters the readings and defaults to all time', () => {
@@ -162,16 +190,16 @@ test('the time frame dropdown filters the readings and defaults to all time', ()
     { date: today, weight: 91.0, unit: 'kg' },
     { date: addDays(today, -40), weight: 95.5, unit: 'kg' },
   ] });
-  const all = render({ bodyRange: 'all' });
+  const all = render({ segment: 'body', bodyRange: 'all' });
   assert.match(all, /<option value="all" selected>/);
   assert.match(all, /95\.5 kg/);
-  const month = render({ bodyRange: '1m' });
+  const month = render({ segment: 'body', bodyRange: '1m' });
   assert.match(month, /<option value="1m" selected>/);
   assert.doesNotMatch(month, /95\.5 kg/);
   for (const label of ['1 week', '1 month', '3 months', '6 months', '1 year']) assert.match(month, new RegExp(label));
   reset({ bodyMetrics: [{ date: addDays(today, -40), weight: 95.5, unit: 'kg' }] });
-  assert.match(render({ bodyRange: '1w' }), /No weigh-ins in the last 1 week/);
-  render({ bodyRange: 'all' });
+  assert.match(render({ segment: 'body', bodyRange: '1w' }), /No weigh-ins in the last 1 week/);
+  render({ segment: 'body', bodyRange: 'all' });
 });
 
 test('the Trend button toggles a trend line over the chart', () => {
@@ -180,11 +208,11 @@ test('the Trend button toggles a trend line over the chart', () => {
     { date: today, weight: 91.0, unit: 'kg' },
     { date: addDays(today, -10), weight: 90.0, unit: 'kg' },
   ] });
-  assert.doesNotMatch(render({ bodyTrend: false }), /class="trendline"/);
-  const on = render({ bodyTrend: true });
+  assert.doesNotMatch(render({ segment: 'body', bodyTrend: false }), /class="trendline"/);
+  const on = render({ segment: 'body', bodyTrend: true });
   assert.match(on, /class="trendline"/);
   assert.match(on, /data-action="body-trend"[^>]*aria-pressed="true"/);
-  render({ bodyTrend: false });
+  render({ segment: 'body', bodyTrend: false });
 });
 
 test('the Average button toggles the average line', () => {
@@ -193,10 +221,10 @@ test('the Average button toggles the average line', () => {
     { date: today, weight: 91.0, unit: 'kg' },
     { date: addDays(today, -10), weight: 90.0, unit: 'kg' },
   ] });
-  assert.doesNotMatch(render({ bodyAverage: false }), /class="avgline"/);
-  const on = render({ bodyAverage: true });
+  assert.doesNotMatch(render({ segment: 'body', bodyAverage: false }), /class="avgline"/);
+  const on = render({ segment: 'body', bodyAverage: true });
   assert.match(on, /class="avgline"/);
   assert.match(on, /avg 90\.5 kg/);
   assert.match(on, /data-action="body-average"[^>]*aria-pressed="true"/);
-  render({ bodyAverage: false });
+  render({ segment: 'body', bodyAverage: false });
 });

@@ -5,11 +5,15 @@
    yet. That is why notes cost nothing and jobs are deliberate. */
 
 import * as store from './store.js';
+import { ymd } from './engine.js';
 import {
-  h, cleanText, markdown, fmtDate, fmtDuration, fmtTokens,
-  extractJobMeta, encodeJobPrompt, parseJobPrompt, toast, sheet, closeSheet, el,
+  h, cleanText, markdown, fmtDate,
+  extractJobMeta, encodeJobPrompt, parseJobPrompt, toast, sheet, closeSheet, confirm, el, singleFlight,
+  telemetryLine, topbarTools,
 } from './ui.js';
+import { healthAlert } from './screens-health.js';
 import { nav } from './nav.js';
+import { render as renderJournal } from './screens-journal.js';
 
 const COACH_KINDS = ['checkin', 'ask'];
 
@@ -64,7 +68,7 @@ function notesCard() {
     </div>`;
 
   return `<div class="card">
-    <div class="card-title"><h3>2 · Field Notes</h3>
+    <div class="card-title"><h3>Field notes</h3>
       <span class="small muted">${waiting.length} waiting</span></div>
     <p class="small muted">Anything the coach should know next time it plans or answers.</p>
     <label><textarea id="note-body" rows="3" placeholder="e.g. knee felt off on the leg press"></textarea></label>
@@ -75,10 +79,94 @@ function notesCard() {
   </div>`;
 }
 
+function windowDates(w) {
+  return w.starts_on === w.ends_on ? fmtDate(w.starts_on) : `${fmtDate(w.starts_on)} – ${fmtDate(w.ends_on)}`;
+}
+
+function scheduleCard() {
+  const today = ymd(new Date());
+  const windows = store.state.availability.filter((w) => w.ends_on >= today);
+  const rows = windows.map((w) => {
+    const dates = h(windowDates(w));
+    const sessions = w.sessions_per_week;
+    const limit = sessions === null ? 'No training' : `${h(sessions)} session${sessions === 1 ? '' : 's'}/week`;
+    const minutes = sessions !== null && w.max_session_min != null ? ` · ≤ ${h(w.max_session_min)} min` : '';
+    return `<div class="exrow">
+      <div class="grow">
+        <div class="name">${dates}</div>
+        <div class="sub">${limit}${minutes}</div>
+        ${w.reason ? `<div class="sub">${h(w.reason)}</div>` : ''}
+      </div>
+      <button class="btn sm ghost danger" data-action="delete-window" data-id="${h(w.id)}"
+        aria-label="Delete window for ${dates}">Delete</button>
+    </div>`;
+  }).join('');
+  return `<div class="card">
+    <div class="card-title"><h3>Schedule</h3>
+      <button class="btn sm" data-action="add-window">Add</button>
+    </div>
+    ${rows || '<p class="small muted">The coach plans around these windows.</p>'}
+  </div>`;
+}
+
+function windowSheet() {
+  const today = ymd(new Date());
+  return `<h2>Add a schedule window</h2>
+    <div class="grid2">
+      <label class="grow">Start date<input type="date" id="window-start" value="${h(today)}" required></label>
+      <label class="grow">End date<input type="date" id="window-end" value="${h(today)}" required></label>
+    </div>
+    <label class="row"><input type="checkbox" id="window-rest" data-action="toggle-window-rest">No training</label>
+    <div id="window-limits">
+      <div class="grid2">
+        <label>Sessions/week<input type="number" id="window-sessions" inputmode="decimal" step="any" min="0" max="14"></label>
+        <label>Max minutes (optional)<input type="number" id="window-minutes" inputmode="numeric" min="1" max="300"></label>
+      </div>
+    </div>
+    <label>Reason<input type="text" id="window-reason" placeholder="e.g. travel"></label>
+    <div class="grid2">
+      <div id="window-error" class="small span2" role="alert"></div>
+      <button class="btn ghost" data-sheet="cancel">Cancel</button>
+      <button class="btn primary" data-action="save-window">Save</button>
+    </div>`;
+}
+
+async function saveWindow() {
+  const start = el('window-start').value;
+  const end = el('window-end').value;
+  const error = el('window-error');
+  if (!start || !end || end < start) {
+    error.textContent = !start || !end ? 'Choose both dates.' : 'End date cannot be before start date.';
+    return;
+  }
+  const rest = el('window-rest').checked;
+  const sessions = rest ? null : el('window-sessions').valueAsNumber;
+  const minutesField = el('window-minutes');
+  if (!rest && (!Number.isFinite(sessions) || sessions <= 0 || sessions > 14)) {
+    error.textContent = 'Enter 0.5 to 14 sessions per week, or choose No training.';
+    return;
+  }
+  if (!rest && !minutesField.validity.valid) {
+    error.textContent = 'Enter 1 to 300 whole minutes or leave it blank.';
+    return;
+  }
+  error.textContent = '';
+  await store.write({
+    table: 'availability', action: 'insert',
+    row: {
+      starts_on: start, ends_on: end, sessions_per_week: sessions,
+      max_session_min: rest || !minutesField.value ? null : minutesField.valueAsNumber,
+      reason: el('window-reason').value.trim(),
+    },
+  });
+  if (el('window-error') === error) closeSheet();
+  toast('Window saved');
+}
+
 function askCard() {
   return `<div class="card">
     <div class="card-title">
-      <h3>1 · Coach Brain</h3>
+      <h3>Ask</h3>
       <span class="pill ok">Verbatim Claude output</span>
     </div>
     <p class="small muted">Choose which Claude model and thinking effort to run. Responses come verbatim from Claude with full context of your sessions, rules, and manual.</p>
@@ -118,29 +206,18 @@ function jobsCard() {
     .slice(0, 12);
   if (jobs.length === 0) return '';
 
-  const items = jobs.map((j, idx) => {
+  const items = jobs.map((j) => {
     const meta = extractJobMeta(j);
     const title = jobTitle(j, meta);
-    const chips = [
-      `<span class="meta-chip accent"><b>Model</b> ${h(meta.modelLabel)}</span>`,
-      `<span class="meta-chip"><b>Effort</b> ${h(meta.effortLabel)}</span>`,
-      meta.durationS != null
-        ? `<span class="meta-chip"><b>Thinking time</b> ${h(fmtDuration(meta.durationS))}</span>`
-        : '',
-      meta.totalTokens != null
-        ? `<span class="meta-chip"><b>Tokens</b> ${h(fmtTokens(meta.totalTokens))}${meta.inputTokens != null && meta.outputTokens != null ? ` (${h(fmtTokens(meta.inputTokens))} in / ${h(fmtTokens(meta.outputTokens))} out)` : ''}</span>`
-        : '',
-    ].filter(Boolean).join('');
-
     if (j.status === 'done') {
       return `<div class="card">
         <div class="card-title">
-          <div class="row" style="gap:8px"><span class="ex-num">${idx + 1}</span><h3>${title}</h3></div>
+          <h3>${title}</h3>
           <span class="small muted">${when(j.created_at)}</span>
         </div>
-        <div class="meta-bar">${chips}</div>
+        ${telemetryLine(meta)}
         ${meta.question ? `<div class="sub" style="margin-bottom:10px"><b>Prompt:</b> ${cleanText(meta.question)}</div>` : ''}
-        ${meta.body ? markdown(meta.body) : '<p class="muted small">No output.</p>'}
+        ${meta.body ? `<div class="prose">${markdown(meta.body)}</div>` : '<p class="muted small">No output.</p>'}
       </div>`;
     }
     if (j.status === 'failed') {
@@ -149,30 +226,43 @@ function jobsCard() {
     return `<div class="banner warn"><b>${title} ${h(j.status)}…</b> · ${h(meta.modelLabel)} (${h(meta.effortLabel)} effort)</div>`;
   }).join('');
 
-  return `<div class="eyebrow" style="margin:14px 4px 6px">3 · Coach Responses (${jobs.length})</div>${items}`;
+  return `<div class="eyebrow" style="margin:14px 4px 6px">Replies (${jobs.length})</div>${items}`;
 }
 
 function decisionsCard() {
   const decisions = store.state.decisions.slice(0, 8);
   if (decisions.length === 0) return '';
   return `<div class="card">
-    <div class="card-title"><h3>4 · Decision Log</h3><span class="small muted">${decisions.length} recent</span></div>
+    <div class="card-title"><h3>Decisions</h3><span class="small muted">${decisions.length} recent</span></div>
     ${decisions.map((d, idx) => `<div class="exrow">
       <span class="ex-num">${idx + 1}</span>
       <div class="grow">
         <div class="name">${cleanText(d.title)}</div>
         <div class="sub muted">${h(d.date)}</div>
-        ${d.body ? `<div class="sub" style="margin-top:4px">${markdown(d.body)}</div>` : ''}
+        ${d.body ? `<div class="prose">${markdown(d.body)}</div>` : ''}
       </div>
     </div>`).join('')}
   </div>`;
 }
 
-export function render() {
+function coachSegments(segment) {
+  const btn = (key, label) => {
+    const on = segment === key;
+    return `<button type="button" class="segment${on ? ' on' : ''}" data-action="coach-segment" data-segment="${key}" aria-pressed="${on}">${label}</button>`;
+  };
+  return `<div class="segments two" role="tablist" aria-label="Coach">${btn('coach', 'Coach')}${btn('journal', 'Journal')}</div>`;
+}
+
+export function render(params = {}) {
+  const segment = params.segment === 'journal' ? 'journal' : 'coach';
   const head = `<div class="topbar">
     <div><div class="eyebrow">Between blocks</div><h1>Coach</h1></div>
+    ${topbarTools('', healthAlert(store.state.healthRuns))}
   </div>`;
-  return head + askCard() + notesCard() + jobsCard() + decisionsCard();
+  const body = segment === 'journal'
+    ? renderJournal({ embedded: true })
+    : askCard() + notesCard() + scheduleCard() + jobsCard() + decisionsCard();
+  return head + coachSegments(segment) + body;
 }
 
 async function submitJob(kind, instructions) {
@@ -186,6 +276,17 @@ async function submitJob(kind, instructions) {
 }
 
 export const actions = {
+  'coach-segment': (node) => nav.go('coach', { segment: node.dataset.segment === 'journal' ? 'journal' : 'coach' }),
+  'add-window': () => sheet(windowSheet()),
+  'toggle-window-rest': (node) => { el('window-limits').hidden = node.checked; },
+  'save-window': singleFlight(saveWindow),
+  'delete-window': async (node) => {
+    const w = store.state.availability.find((item) => item.id === node.dataset.id);
+    if (!w || !await confirm('Delete schedule window?', windowDates(w), 'Delete', true)) return;
+    await store.write({ table: 'availability', action: 'delete', id: w.id });
+    toast('Window deleted');
+  },
+
   'add-note': async () => {
     const field = el('note-body');
     const body = field.value.trim();

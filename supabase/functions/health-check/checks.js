@@ -13,7 +13,7 @@ const LB_PER_KG = toUnit(1, 'kg', 'lb');
 const SLIP_TOLERANCE = 0.08;
 
 // coach.yml times out at 25 minutes; anything older than this never finishes.
-const JOB_STUCK_MINUTES = 30;
+const JOB_STUCK_MINUTES = 75;
 const FAILED_JOB_WINDOW_DAYS = 7;
 
 const CADENCE_DAYS = { daily: 1, weekly: 7, biweekly: 14 };
@@ -56,10 +56,11 @@ function trainingChecks(d) {
   const DELOAD = {
     stalls: ['bad', 'deload_stalls', 'Deload due: too many stalls'],
     effort: ['warn', 'deload_effort', 'Last session felt too hard'],
+    effort_trend: ['warn', 'deload_effort_trend', 'Effort rising while loads fall'],
     backstop: ['warn', 'deload_backstop', 'Long time without a deload'],
   };
   for (const r of deload.reasons) {
-    const [severity, code, title] = DELOAD[r.code];
+    const [severity, code, title] = DELOAD[r.code] ?? ['warn', `deload_${r.code}`, 'Deload trigger'];
     out.push(finding('training', severity, code, title, r.text));
   }
 

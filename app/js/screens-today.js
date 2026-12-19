@@ -3,9 +3,10 @@
    is asked of a model. */
 
 import * as store from './store.js';
-import { h, cleanText, fmtLoad, fmtDate, fmtRest, encodeJobPrompt, toast, sheet, closeSheet, confirm, el, singleFlight, shrinkImage } from './ui.js';
+import { h, cleanText, fmtLoad, fmtDate, fmtRest, encodeJobPrompt, toast, sheet, closeSheet, confirm, el, singleFlight, shrinkImage, topbarTools } from './ui.js';
+import { healthAlert } from './screens-health.js';
 import { nav } from './nav.js';
-import { planForDay, volumeVsTarget, ymd, isoWeekStart, nextDayIndex, deloadDue, newWeighIns } from './engine.js';
+import { planForDay, volumeVsTarget, ymd, isoWeekStart, nextDayIndex, deloadDue, newWeighIns, checkinDue } from './engine.js';
 
 /* Which day the rotation points at. The view answers this; with no answer and
    days present, fall back to the first day rather than showing nothing. */
@@ -31,6 +32,15 @@ export function unfinishedSession(sessions, today) {
   return (sessions ?? [])
     .filter((s) => s.kind === 'training' && s.status === 'planned' && s.date < today)
     .sort((a, b) => String(b.date).localeCompare(String(a.date)))[0] ?? null;
+}
+
+function restBanner() {
+  const today = ymd(new Date());
+  const rest = store.state.availability
+    .filter((w) => w.sessions_per_week === null && w.starts_on <= today && today <= w.ends_on)
+    .sort((a, b) => (a.ends_on < b.ends_on ? 1 : -1))[0];
+  if (!rest) return '';
+  return `<div class="banner">Rest window until ${h(fmtDate(rest.ends_on))}${rest.reason ? `: ${h(rest.reason)}` : ''}</div>`;
 }
 
 function unfinishedBanner() {
@@ -69,6 +79,20 @@ function deloadBanner() {
   </div>`;
 }
 
+function checkinBanner() {
+  const { jobs, lastCheckin, activeBlock, rules } = store.state;
+  const due = checkinDue({
+    jobs: [...(jobs ?? []), ...(lastCheckin ? [lastCheckin] : [])],
+    activeBlock, rules, today: ymd(new Date()),
+  });
+  if (!due) return '';
+  return `<div class="card">
+    <div class="eyebrow">Check-in due</div>
+    <p class="small">${due.days} days since ${h(fmtDate(due.since))}. The coach reviews what you logged against the block and says what to change.</p>
+    <button class="btn primary full" data-action="run-checkin">Run a check-in</button>
+  </div>`;
+}
+
 export function deloadInstructions(reasons, rules) {
   const fired = reasons.map((r) => `- ${r.text}`).join('\n');
   return encodeJobPrompt({
@@ -84,11 +108,11 @@ function empty(title, body, tab, cta) {
   </div>`;
 }
 
-function planCard(plan, session) {
+function planCard(plan) {
   const flags = plan.flags.length === 0 ? '' : `<div class="banner warn">${plan.flags
     .map((f) => `<div><b>${h(f.exercise)}</b> — ${cleanText(f.flag)}</div>`).join('')}</div>`;
 
-  const rows = plan.exercises.map((e, idx) => {
+  const rows = plan.exercises.map((e) => {
     const marks = [
       e.nonNegotiable ? '<span class="pill must">non-negotiable</span>' : '',
       e.cutOrder !== null ? `<span class="pill">cut ${e.cutOrder}</span>` : '',
@@ -98,52 +122,37 @@ function planCard(plan, session) {
       ? `last ${fmtLoad(e.lastLogged.weight, e.lastLogged.unit, e.perHand)} × ${h((e.lastLogged.reps ?? []).join('/'))} on ${fmtDate(e.lastLogged.date)}`
       : 'no history yet';
     return `<div class="exrow">
-      <span class="ex-num">${idx + 1}</span>
       <div class="grow">
         <div class="name">${h(e.name)}</div>
         <div class="sub">${last} · rest ${fmtRest(e.restS)}</div>
-        ${e.notes ? `<div class="sub muted">${cleanText(e.notes)}</div>` : ''}
+        ${e.notes ? `<div class="sub">${cleanText(e.notes)}</div>` : ''}
         ${marks ? `<div class="sub">${marks}</div>` : ''}
       </div>
-      <div class="target">${e.sets} &times; ${e.reps}<br><span class="small">${fmtLoad(e.weight, e.unit, e.perHand)}</span></div>
+      <div class="target">${fmtLoad(e.weight, e.unit, e.perHand)}<br><span class="small">${e.sets} &times; ${e.reps}</span></div>
     </div>`;
   }).join('');
 
+  return `${flags}
+    <div class="card">
+      ${plan.warmupNote ? `<p class="small muted"><b>Warm-up:</b> ${cleanText(plan.warmupNote)}</p>` : ''}
+      ${rows}
+    </div>`;
+}
+
+function sessionAction(session) {
   const button = session
     ? `<button class="btn primary big full" data-action="resume-session" data-id="${h(session.id)}">Resume logging</button>`
     : '<button class="btn primary big full" data-action="start-session">Start this session</button>';
-
-  return `${flags}
-    <div class="card">
-      <div class="card-title">
-        <div><div class="eyebrow">1 · Next up</div><h2>${h(plan.dayName ?? 'Training')}</h2></div>
-        <span class="small muted">${plan.exercises.length} exercises</span>
-      </div>
-      ${plan.warmupNote ? `<p class="small muted"><b>Warm-up:</b> ${cleanText(plan.warmupNote)}</p>` : ''}
-      ${rows}
-    </div>
-    ${button}`;
+  return `<div class="today-actions">${button}</div>`;
 }
 
-function volumeCard() {
+function volumeLine() {
   const week = isoWeekStart(ymd(new Date()));
   const thisWeek = store.state.weeklyVolume.filter((r) => r.week_start === week);
   const rows = volumeVsTarget({ weeklyVolume: thisWeek, rules: store.state.rules });
   if (rows.length === 0) return '';
-
-  const body = rows.map((r, idx) => `<tr class="${r.shortBy > 0 ? 'short' : ''}">
-      <td class="mono muted">${idx + 1}</td>
-      <td>${h(r.muscle)}</td>
-      <td class="n">${r.sets}</td>
-      <td class="n">${r.target}</td>
-      <td class="n">${r.shortBy > 0 ? `short ${r.shortBy}` : 'met'}</td>
-    </tr>`).join('');
-
-  return `<div class="card">
-    <div class="card-title"><div><div class="eyebrow">2 · Weekly Target</div><h3>Sets this week</h3></div><span class="small muted">vs minimum</span></div>
-    <table class="vol"><thead><tr><th>#</th><th>Muscle</th><th class="n">Done</th><th class="n">Min</th><th class="n">Status</th></tr></thead>
-    <tbody>${body}</tbody></table>
-  </div>`;
+  const met = rows.filter((r) => r.shortBy === 0).length;
+  return `<button class="week-line" type="button" data-action="go-tab" data-tab="progress">${met} of ${rows.length} muscles on target this week</button>`;
 }
 
 function statsCard() {
@@ -185,37 +194,40 @@ export function weightSheet() {
     </div>`;
 }
 
+function head(title) {
+  const date = new Date().toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
+  return `<div class="topbar">
+    <div><div class="eyebrow">${h(date)}</div><h1>${h(title)}</h1></div>
+    ${topbarTools('', healthAlert(store.state.healthRuns))}
+  </div>${restBanner()}`;
+}
+
 export function render() {
-  const hour = new Date().getHours();
-  const greeting = hour < 12 ? 'Morning' : hour < 18 ? 'Afternoon' : 'Evening';
-  const head = `<div class="topbar">
-    <div><div class="eyebrow">${greeting}</div><h1>Today</h1></div>
-    <div class="small muted">${new Date().toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })}</div>
-  </div>`;
+  const page = (title, body) => head(title) + body;
 
   if (!store.state.rules) {
-    return head + empty(
+    return page('Today', empty(
       'No rules yet',
       'Every target comes from the rules document. Add one before the first plan can be computed.',
       'settings', 'Open settings',
-    );
+    ));
   }
 
   if (!store.state.activeBlock) {
-    return head + empty(
+    return page('Today', empty(
       'No active block',
       'Ask the coach to generate a block, then activate it. Today needs an active block to know what is next.',
       'block', 'Open blocks',
-    );
+    ));
   }
 
   const day = dayForToday();
   if (!day) {
-    return head + empty(
+    return page('Today', empty(
       'This block has no days',
       'The active block has no training days, so there is nothing to rotate to. Request changes on it, or activate another.',
       'block', 'Open blocks',
-    );
+    ));
   }
 
   const plan = planForDay({
@@ -227,15 +239,16 @@ export function render() {
   });
 
   if (plan.exercises.length === 0) {
-    return head + empty(
+    return page(plan.dayName ?? 'Today', empty(
       'This day has no exercises',
       `${plan.dayName ?? 'The day'} has no exercises yet. Request changes on the block to fill it in.`,
       'block', 'Open blocks',
-    );
+    ));
   }
 
   const warning = plan.reason ? `<div class="banner bad">${h(plan.reason)}</div>` : '';
-  return head + deloadBanner() + unfinishedBanner() + warning + planCard(plan, todaysSession()) + statsCard() + volumeCard();
+  return page(plan.dayName ?? 'Today', deloadBanner() + checkinBanner() + unfinishedBanner() + warning + planCard(plan)
+    + statsCard() + volumeLine() + sessionAction(todaysSession()));
 }
 
 /* Starting a session freezes the plan the owner just read: one
@@ -301,6 +314,15 @@ export const actions = {
     } catch (err) {
       toast(err.message ?? 'Could not send the job', 'bad');
     }
+  }),
+  'run-checkin': singleFlight(async () => {
+    try {
+      await store.dispatchJob('checkin', encodeJobPrompt({}) || null, null);
+      toast('Sent to the coach');
+    } catch (err) {
+      toast(err.message ?? 'Could not send the job', 'bad');
+    }
+    nav.refresh();
   }),
   'resume-session': (node) => nav.go('workout', { sessionId: node.dataset.id }),
   'finish-unfinished': (node) => nav.go('workout', { sessionId: node.dataset.id, openFinish: true }),

@@ -89,3 +89,38 @@ test('journal is read-only unless the write flag is set', () => {
   assert.match(text, /work\/writes\.json/);
   assert.match(text, /journal_history/);
 });
+
+for (const kind of ['block', 'revise_block']) {
+  test(`${kind}: refuses to drop a whole region and pushes back instead`, () => {
+    const text = read(kind);
+    assert.match(text, /rules\.coverage/);
+    assert.match(text, /never drop|may not drop|must not drop/i);
+  });
+
+  test(`${kind}: chooses the split from the sessions actually trained`, () => {
+    const text = read(kind);
+    assert.match(text, /training_rate/);
+    assert.match(text, /full.body/i);
+    assert.match(text, /frequency/i);
+  });
+
+  test(`${kind}: plans around availability, body status, pain and flags`, () => {
+    const text = read(kind);
+    for (const field of ['availability', 'body_status', 'pain', 'flag', 'current_block_coverage']) {
+      assert.match(text, new RegExp(field), field);
+    }
+  });
+}
+
+for (const kind of ['checkin', 'ask', 'journal']) {
+  test(`${kind}: reads availability and body status`, () => {
+    const text = read(kind);
+    assert.match(text, /availability/);
+    assert.match(text, /body_status/);
+  });
+}
+
+test('journal can record an availability window when changes are on', () => {
+  const text = read('journal');
+  assert.match(text, /"availability"/);
+});

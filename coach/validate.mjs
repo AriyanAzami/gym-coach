@@ -14,7 +14,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { dirname, join } from 'node:path';
 import { checkAgainstSchema } from '../app/js/rules-check.js';
-import { plannedWeeklyVolume } from '../app/js/engine.js';
+import { plannedWeeklyVolume, plannedGroupCoverage } from '../app/js/engine.js';
 import { validateRules } from './lib/rules.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -78,6 +78,13 @@ export function validateBlock(plan, context, warnings = []) {
   for (const day of plan.days) {
     if (seenDayIndex.has(day?.day_index)) add(`Two days share day_index ${day.day_index}.`);
     seenDayIndex.add(day?.day_index);
+  }
+  // The rotation advances with (index + 1) % day count, so a gap in the
+  // numbering is a day that is never reached.
+  const dayIndexes = plan.days.map((d) => d?.day_index).sort((a, b) => a - b);
+  if (dayIndexes.some((v, i) => v !== i)) {
+    add(`Days must use day_index 0 to ${plan.days.length - 1} with no gaps, but they use ${dayIndexes.join(', ')}. `
+      + 'The rotation would never reach a day outside that range.');
   }
 
   const library = new Map((context.exercises ?? []).map((e) => [norm(e.name), e]));
@@ -168,7 +175,15 @@ export function validateBlock(plan, context, warnings = []) {
   }
 
   // 8 and 9. Volume at the observed rate, and priority order.
-  const perWeekRate = context.training_rate?.per_week_4w ?? null;
+  // planning_rate leaves planned breaks out and applies upcoming session caps;
+  // older contexts only carry the trailing rate.
+  const planned = context.planning_rate?.rate;
+  const perWeekRate = typeof planned === 'number' && planned > 0
+    ? planned
+    : context.training_rate?.per_week_4w ?? null;
+  const rateSource = typeof planned === 'number' && planned > 0
+    ? 'the planning rate: trailing 4 weeks without planned breaks, capped by upcoming availability'
+    : 'your trailing 4-week rate';
   const days = plan.days.map((d) => ({ id: `d${d.day_index}`, day_index: d.day_index }));
   const slots = plan.days.flatMap((d) => (d.slots ?? []).map((s) => {
     const known = library.get(norm(s.exercise));
@@ -187,7 +202,7 @@ export function validateBlock(plan, context, warnings = []) {
   });
 
   const rateText = perWeekRate > 0
-    ? `${perWeekRate} sessions a week (your trailing 4-week rate)`
+    ? `${perWeekRate} sessions a week (${rateSource})`
     : `${days.length} sessions a week (no logged rate yet, so one full cycle is assumed)`;
 
   const deload = plan.deload === true;
@@ -203,6 +218,31 @@ export function validateBlock(plan, context, warnings = []) {
       add(`Volume: ${row.muscle} gets ${row.sets} sets a week at ${rateText}, `
         + `below the minimum of ${minimum}. Short by ${shortBy}.`);
     }
+  }
+
+  // Whole regions a block may not drop, whatever the instructions asked for.
+  if (rules.coverage) {
+    const coverage = plannedGroupCoverage({
+      days, slots, exercises: context.exercises ?? [], rules, perWeekRate,
+    });
+    for (const row of coverage) {
+      const minSets = deload ? round(row.min_weekly_sets * factor) : row.min_weekly_sets;
+      if (row.sets < minSets) {
+        add(`Coverage: ${row.group} gets ${row.sets} direct sets a week at ${rateText}, `
+          + `below the floor of ${minSets} in rules.coverage. A block may not drop a whole region: `
+          + 'add direct sets for it, if necessary by taking sets from another group.');
+      }
+      // A region cannot be trained more often than the owner trains at all, and
+      // a deload copies the days it is given, so neither is held to more.
+      const floor = perWeekRate > 0 ? Math.min(row.min_weekly_frequency, perWeekRate) : row.min_weekly_frequency;
+      if (!deload && row.frequency < floor) {
+        add(`Coverage: ${row.group} is trained directly in ${row.frequency} sessions a week at ${rateText}, `
+          + `below the floor of ${round(floor)} in rules.coverage. Put it on more of the days.`);
+      }
+    }
+  } else {
+    warnings.push('The rules have no rules.coverage section, so nothing checked that every major region '
+      + '(legs, hinge, push, pull) is trained. The rationale must show where each one is trained, or say why it is not.');
   }
 
   const tolerance = rules.volume.priority_tolerance;

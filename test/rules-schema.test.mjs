@@ -19,7 +19,7 @@ test('the schema declares draft 2020-12 and forbids extra sections', () => {
 });
 
 // Sections added after rules v2 shipped are optional so older documents still validate.
-const OPTIONAL_SECTIONS = ['redundancy'];
+const OPTIONAL_SECTIONS = ['redundancy', 'coverage', 'checkin'];
 
 test('every section is required except the optional ones', () => {
   const sections = Object.keys(rulesSchema.properties).filter((s) => !OPTIONAL_SECTIONS.includes(s));
@@ -177,4 +177,10 @@ test('deload.triggers.effort_trend is optional, complete and bounded', () => {
     r.deload.triggers.effort_trend = { sessions, lifts_down: 2 };
     assert.match(validateRules(r).join('\n'), /sessions/, String(sessions));
   }
+});
+
+test('a muscle named in a coverage group must be in priority', () => {
+  const r = clone();
+  r.coverage.groups.lower.muscles = ['glutes'];
+  assert.ok(validateRules(r).some((e) => /coverage\/groups\/lower lists glutes/.test(e)));
 });

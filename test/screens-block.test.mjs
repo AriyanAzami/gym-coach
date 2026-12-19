@@ -149,3 +149,27 @@ test('activationRow sets active status and the start date', async () => {
   const { activationRow } = await import('../app/js/screens-block.js');
   assert.deepEqual(activationRow('2026-11-02'), { status: 'active', starts_on: '2026-11-02' });
 });
+
+test('a block that leaves out a coverage region shows the region as short', () => {
+  // seed coverage: lower = legs, 6 sets and 1 session a week; this block has no leg work
+  const html = render();
+  assert.match(html, /Region coverage/);
+  assert.match(html, /<td>lower<\/td>/);
+  assert.match(html, /short 6 sets/);
+});
+
+test('without a coverage section the region table is not drawn', () => {
+  const rules = structuredClone(rulesExample);
+  delete rules.coverage;
+  reset({ rules });
+  assert.doesNotMatch(render(), /Region coverage/);
+});
+
+test('a hostile coverage group name is escaped', () => {
+  const rules = structuredClone(rulesExample);
+  rules.coverage.groups = { '<b>x</b>': rules.coverage.groups.lower };
+  reset({ rules });
+  const html = render();
+  assert.match(html, /&lt;b&gt;x&lt;\/b&gt;/);
+  assert.doesNotMatch(html, /<b>x<\/b>/);
+});

@@ -2,7 +2,8 @@
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { state } from '../app/js/store.js';
-import { render, statusFor, finishSheet, setsEditor, hrZonesPayload, SKIPPED_NOTE, prescribedRows, isSkippedRow } from '../app/js/screens-workout.js';
+import { render, statusFor, finishSheet, setsEditor, hrZonesPayload, SKIPPED_NOTE, prescribedRows, prescribedSet, isSkippedRow, actions } from '../app/js/screens-workout.js';
+import { closeSheet } from '../app/js/ui.js';
 import { parseAppleWatchText } from '../app/js/engine.js';
 import rulesExample from '../supabase/seed/rules.example.json' with { type: 'json' };
 
@@ -93,6 +94,26 @@ test('logged sets are shown with their actual numbers', () => {
   assert.match(html, /partial/i);
 });
 
+test('the open exercise logs one set at a time and keeps log-all secondary', () => {
+  const html = render({ sessionId: 'se-1' });
+  assert.equal((html.match(/data-action="log-set" data-id="sx-1" data-set="[123]"/g) ?? []).length, 3);
+  assert.match(html, /class="hero-load"/);
+  assert.match(html, /<button class="btn full" type="button" data-action="done-all">Log all remaining<\/button>/);
+});
+
+test('a checked set is the prescribed load and reps', () => {
+  assert.deepEqual(prescribedSet(SESSION_EXERCISES[0], 2, () => 'set-2'), {
+    id: 'set-2',
+    session_exercise_id: 'sx-1',
+    set_no: 2,
+    weight: 190,
+    unit: 'lb',
+    reps: 5,
+    partial: false,
+    done: true,
+  });
+});
+
 test('an exercise with every set logged is marked done', () => {
   reset({
     sessionDetail: {
@@ -101,7 +122,9 @@ test('an exercise with every set logged is marked done', () => {
       sets: [1, 2, 3].map((n) => ({ id: `st-${n}`, session_exercise_id: 'sx-1', set_no: n, weight: 190, unit: 'lb', reps: 5, partial: false, done: true })),
     },
   });
-  assert.match(render({ sessionId: 'se-1' }), /3 of 3/);
+  const html = render({ sessionId: 'se-1' });
+  assert.match(html, /3 of 3/);
+  assert.doesNotMatch(html, /data-action="log-set" data-id="sx-1"/);
 });
 
 test('a finish button is offered', () => {
@@ -129,6 +152,24 @@ const logged = (positions) => positions.map((p, i) => ({
   session_exercise_id: SESSION_EXERCISES[p].id,
   set_no: 1, weight: 100, unit: 'lb', reps: 8, partial: false, done: true,
 }));
+
+test('Skip counts only this exercise’s sets and Cancel preserves them', async (t) => {
+  const nodes = {
+    'sheet-root': { classList: { add() {}, remove() {} } },
+    'sheet-body': { innerHTML: '' },
+    sheet: {},
+  };
+  globalThis.document = { body: { style: {} }, getElementById: (id) => nodes[id] };
+  t.after(() => { delete globalThis.document; });
+  state.online = false;
+  state.sessionDetail.sets = logged([0, 0, 1]);
+  const skipping = actions['skip-exercise']({ dataset: { id: 'sx-1' } });
+  assert.match(nodes['sheet-body'].innerHTML, /delete 2 logged sets/i);
+  closeSheet(false);
+  await skipping;
+  assert.deepEqual(state.sessionDetail.sets, logged([0, 0, 1]));
+  assert.equal(state.sessionDetail.exercises[0].deviation_note, undefined);
+});
 
 test('every slot logged finishes the session as done', () => {
   const detail = { session: SESSION, exercises: SESSION_EXERCISES, sets: logged([0, 1]) };

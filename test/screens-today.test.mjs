@@ -4,7 +4,9 @@ import assert from 'node:assert/strict';
 import { state } from '../app/js/store.js';
 import { render, deloadInstructions } from '../app/js/screens-today.js';
 import rulesExample from '../supabase/seed/rules.example.json' with { type: 'json' };
-import { ymd } from '../app/js/engine.js';
+import { ymd, isoWeekStart } from '../app/js/engine.js';
+
+const THIS_WEEK = isoWeekStart(ymd(new Date()));
 
 const EXERCISES = [
   { id: 'ex-1', name: 'Bench press', equipment: 'barbell', primary_muscle: 'chest', secondary_muscles: ['shoulders'], load_mode: 'total', increment: null, unit: null, flag: null, active: true },
@@ -37,22 +39,45 @@ function reset(over = {}) {
     exercises: EXERCISES,
     liftState: LIFT_STATE,
     rotation: { block_id: 'bl-1', day_index: 0, day_id: 'day-1', day_name: 'Push', warmup_note: 'Bike five minutes', reason: 'first day of the block' },
-    weeklyVolume: [{ week_start: '2026-11-02', muscle: 'chest', total_sets: 6, direct_sets: 6, indirect_sets: 0 }],
+    weeklyVolume: [{ week_start: THIS_WEEK, muscle: 'chest', total_sets: 6, direct_sets: 6, indirect_sets: 0 }],
     trainingRate: { per_week_4w: 3, per_week_8w: 3 },
     bodyTrend: [],
     bodyMetrics: [{ date: '2026-11-01', weight: 70, unit: 'kg' }],
     sessions: [],
     jobs: [],
     notes: [],
+    availability: [],
     ...over,
   });
 }
 
 beforeEach(() => reset());
 
+test('a one-day rest window shows its escaped reason above the plan without blocking it', () => {
+  const today = ymd(new Date());
+  reset({ availability: [{ starts_on: today, ends_on: today, sessions_per_week: null, reason: '<script>trip</script>' }] });
+  const html = render();
+  assert.match(html, /Rest window until .+: &lt;script&gt;trip&lt;\/script&gt;/);
+  assert.doesNotMatch(html, /<script>/);
+  assert.ok(html.indexOf('Rest window') < html.indexOf('Bench press'));
+  assert.match(html, /data-action="start-session"/);
+  state.activeBlock = null;
+  assert.match(render(), /Rest window until/);
+});
+
+test('past, future and limited-training windows do not show a rest banner', () => {
+  const today = ymd(new Date());
+  reset({ availability: [
+    { starts_on: '2001-02-01', ends_on: '2001-02-10', sessions_per_week: null },
+    { starts_on: '2099-02-01', ends_on: '2099-02-10', sessions_per_week: null },
+    { starts_on: today, ends_on: today, sessions_per_week: 2 },
+  ] });
+  assert.doesNotMatch(render(), /Rest window/);
+});
+
 test('the day name and warm-up note are shown', () => {
   const html = render();
-  assert.match(html, /Push/);
+  assert.match(html, /<h1>Push<\/h1>/);
   assert.match(html, /Bike five minutes/);
 });
 
@@ -91,14 +116,17 @@ test('the cut order is shown', () => {
   assert.match(render(), /cut 1/i);
 });
 
-test('a start button offers to begin the session', () => {
-  assert.match(render(), /data-action="start-session"/);
+test('the bottom action offers to begin the session', () => {
+  const html = render();
+  assert.match(html, /class="today-actions">\s*<button[^>]*data-action="start-session"/);
+  assert.ok(html.indexOf('today-actions') > html.indexOf('on target this week'));
 });
 
 test('the weekly volume shortfall is summarised', () => {
   const html = render();
-  assert.match(html, /chest/i);
-  assert.match(html, /short/i, 'chest logged 6 against a minimum of 10');
+  assert.match(html, /\d+ of \d+ muscles on target this week/);
+  assert.match(html, /data-action="go-tab" data-tab="progress"/);
+  assert.doesNotMatch(html, /<table class="vol">/);
 });
 
 test('the last body weight is shown with its unit', () => {
@@ -143,7 +171,7 @@ test('a session already logged today offers to resume instead of starting again'
   // made this test fail at night — the exact bug ymd() exists to prevent.
   reset({ sessions: [{ id: 'se-1', date: ymd(new Date()), status: 'planned', kind: 'training', block_id: 'bl-1', day_index: 0 }] });
   const html = render();
-  assert.match(html, /data-action="resume-session"/);
+  assert.match(html, /class="today-actions">\s*<button[^>]*data-action="resume-session"/);
   assert.doesNotMatch(html, /data-action="start-session"/);
 });
 
@@ -174,7 +202,7 @@ test('a workout left unfinished on an earlier day is called out above the plan',
   const html = render();
   assert.match(html, /Unfinished workout/);
   assert.match(html, /data-action="finish-unfinished" data-id="old-2"/, 'the most recent one is offered');
-  assert.ok(html.indexOf('Unfinished workout') < html.indexOf('Next up'));
+  assert.ok(html.indexOf('Unfinished workout') < html.indexOf('Bench press'));
 });
 
 test('no unfinished banner when every earlier session was finished', () => {
@@ -204,7 +232,7 @@ test('a deload banner shows above the plan with one line per reason', () => {
   assert.match(html, /3 lifts stalled/);
   assert.match(html, /Effort 10\/10/);
   assert.match(html, /data-action="ask-deload"/);
-  assert.ok(html.indexOf('Deload due') < html.indexOf('Next up'));
+  assert.ok(html.indexOf('Deload due') < html.indexOf('Bench press'));
 });
 
 test('no deload banner when nothing is due', () => {
@@ -257,4 +285,42 @@ test('the weigh-in sheet offers reading Apple Health screenshots', async () => {
   const html = weightSheet();
   assert.match(html, /data-action="read-weight-shots"/);
   assert.match(html, /id="bw-status"/);
+});
+
+test('overlapping rest windows show the one that ends last', () => {
+  const today = ymd(new Date());
+  const plus = (n) => { const d = new Date(`${today}T00:00:00Z`); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+  reset({ availability: [
+    { starts_on: today, ends_on: plus(2), sessions_per_week: null, reason: 'short' },
+    { starts_on: today, ends_on: plus(20), sessions_per_week: null, reason: 'long' },
+  ] });
+  assert.match(render(), /Rest window until .+: long/);
+});
+
+test('a due check-in shows a reminder card with a button to run one', () => {
+  reset({
+    activeBlock: { id: 'bl-1', name: 'Autumn block', status: 'active', starts_on: '2020-01-01' },
+    jobs: [],
+    lastCheckin: null,
+  });
+  const html = render();
+  assert.match(html, /Check-in due/);
+  assert.match(html, /data-action="run-checkin"/);
+});
+
+test('a recent check-in, kept outside the loaded jobs, hides the reminder', () => {
+  const today = ymd(new Date());
+  reset({
+    activeBlock: { id: 'bl-1', name: 'Autumn block', status: 'active', starts_on: '2020-01-01' },
+    jobs: [],
+    lastCheckin: { id: 'c', kind: 'checkin', status: 'done', created_at: `${today}T08:00:00Z`, finished_at: `${today}T08:10:00Z` },
+  });
+  assert.doesNotMatch(render(), /Check-in due/);
+});
+
+test('no reminder when the rules have no check-in setting', () => {
+  const rules = structuredClone(rulesExample);
+  delete rules.checkin;
+  reset({ rules, activeBlock: { id: 'bl-1', name: 'Autumn block', status: 'active', starts_on: '2020-01-01' } });
+  assert.doesNotMatch(render(), /Check-in due/);
 });
