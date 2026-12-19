@@ -49,6 +49,9 @@ const CASES = [
   ['a coverage group with no muscles', mutate((r) => { r.coverage.groups.lower.muscles = []; })],
   ['a coverage section with no groups', mutate((r) => { r.coverage.groups = {}; })],
   ['a coverage frequency above seven a week', mutate((r) => { r.coverage.groups.lower.min_weekly_frequency = 8; })],
+  ['a check-in reminder of zero days', mutate((r) => { r.checkin.reminder_days = 0; })],
+  ['a fractional check-in reminder', mutate((r) => { r.checkin.reminder_days = 7.5; })],
+  ['no check-in section', mutate((r) => { delete r.checkin; })],
   ['several faults at once', mutate((r) => {
     delete r.priority;
     r.units.weight = 'stone';

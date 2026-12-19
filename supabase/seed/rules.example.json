@@ -51,6 +51,7 @@
     "count_over": "calendar_week_at_observed_rate",
     "priority_tolerance": 0.25
   },
+  "checkin": { "reminder_days": 14 },
   "coverage": {
     "groups": {
       "lower": {

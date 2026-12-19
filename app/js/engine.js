@@ -602,6 +602,22 @@ export function parseAppleWatchText(raw) {
 
 /* Whether the rules call for a deload now. Reads the triggers from
    rules.deload and the stall trigger from rules.stall; `today` is injected. */
+/* A reminder, not a schedule: the owner still runs the check-in, and adds what
+   only they know. A new block counts as a review, so it resets the clock. */
+export function checkinDue({ jobs, activeBlock, rules, today }) {
+  const every = rules?.checkin?.reminder_days;
+  if (typeof every !== 'number' || !today) return null;
+  const checkins = (jobs ?? []).filter((j) => j?.kind === 'checkin');
+  if (checkins.some((j) => j.status === 'queued' || j.status === 'running')) return null;
+  const dates = checkins.filter((j) => j.status === 'done')
+    .map((j) => String(j.finished_at ?? j.created_at ?? '').slice(0, 10));
+  if (activeBlock) dates.push(String(activeBlock.starts_on ?? activeBlock.created_at ?? '').slice(0, 10));
+  const since = dates.filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)).sort().at(-1);
+  if (!since) return null;
+  const days = Math.round((parseYmd(today) - parseYmd(since)) / 86400000);
+  return days >= every ? { since, days, every } : null;
+}
+
 export function deloadDue({ liftState, sessions, activeBlock, rules, today }) {
   const reasons = [];
   const triggers = rules?.deload?.triggers ?? {};

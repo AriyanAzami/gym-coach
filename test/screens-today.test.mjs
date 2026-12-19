@@ -296,3 +296,31 @@ test('overlapping rest windows show the one that ends last', () => {
   ] });
   assert.match(render(), /Rest window until .+: long/);
 });
+
+test('a due check-in shows a reminder card with a button to run one', () => {
+  reset({
+    activeBlock: { id: 'bl-1', name: 'Autumn block', status: 'active', starts_on: '2020-01-01' },
+    jobs: [],
+    lastCheckin: null,
+  });
+  const html = render();
+  assert.match(html, /Check-in due/);
+  assert.match(html, /data-action="run-checkin"/);
+});
+
+test('a recent check-in, kept outside the loaded jobs, hides the reminder', () => {
+  const today = ymd(new Date());
+  reset({
+    activeBlock: { id: 'bl-1', name: 'Autumn block', status: 'active', starts_on: '2020-01-01' },
+    jobs: [],
+    lastCheckin: { id: 'c', kind: 'checkin', status: 'done', created_at: `${today}T08:00:00Z`, finished_at: `${today}T08:10:00Z` },
+  });
+  assert.doesNotMatch(render(), /Check-in due/);
+});
+
+test('no reminder when the rules have no check-in setting', () => {
+  const rules = structuredClone(rulesExample);
+  delete rules.checkin;
+  reset({ rules, activeBlock: { id: 'bl-1', name: 'Autumn block', status: 'active', starts_on: '2020-01-01' } });
+  assert.doesNotMatch(render(), /Check-in due/);
+});

@@ -302,6 +302,15 @@
         }
       }
     },
+    "checkin": {
+      "description": "Optional. How many days after the last finished check-in, or the start of the active block if later, the Today screen reminds the owner to ask for one. Absent means no reminder.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["reminder_days"],
+      "properties": {
+        "reminder_days": { "type": "integer", "minimum": 1, "maximum": 90 }
+      }
+    },
     "priority": {
       "description": "Muscles in priority order, highest first. The only list of muscle names the rules recognise.",
       "type": "array",

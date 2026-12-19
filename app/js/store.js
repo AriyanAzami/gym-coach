@@ -72,6 +72,7 @@ export const state = {
   bodyTrend: [],
   sessions: [],
   jobs: [],
+  lastCheckin: null,
   journal: [],
   notes: [],
   availability: [],
@@ -180,7 +181,7 @@ const SNAPSHOT_KEY = 'gym-coach.snapshot';
 const SNAPSHOT_KEYS = [
   'rules', 'rulesVersion', 'manual', 'manualVersion', 'exercises', 'activeBlock', 'blocks',
   'days', 'slots', 'liftState', 'rotation', 'weeklyVolume', 'trainingRate', 'bodyTrend',
-  'sessions', 'jobs', 'notes', 'availability', 'decisions', 'bodyMetrics', 'sessionDetail',
+  'sessions', 'jobs', 'lastCheckin', 'notes', 'availability', 'decisions', 'bodyMetrics', 'sessionDetail',
   'healthRuns', 'healthSettings',
 ];
 
@@ -271,7 +272,7 @@ async function loadFromServer() {
   const [
     documents, exercises, blocks, liftState, rotation,
     weeklyVolume, trainingRate, bodyTrend, sessions, jobs, notes, availability, decisions, bodyMetrics, journal,
-    healthRuns, healthSettings,
+    healthRuns, healthSettings, lastCheckin,
   ] = await Promise.all([
     client().from('documents').select('*').order('version', { ascending: false }).then(rows),
     client().from('exercises').select('*').order('name').then(rows),
@@ -295,6 +296,10 @@ async function loadFromServer() {
     client().from('health_runs').select('*').order('created_at', { ascending: false }).limit(20)
       .then((r) => (r.error ? [] : r.data ?? [])),
     client().from('health_settings').select('*').maybeSingle()
+      .then((r) => (r.error ? null : r.data)),
+    // Outside the recent jobs, so a run of questions cannot hide the last check-in.
+    client().from('ai_jobs').select('*').eq('kind', 'checkin').eq('status', 'done')
+      .order('created_at', { ascending: false }).limit(1).maybeSingle()
       .then((r) => (r.error ? null : r.data)),
   ]);
 
@@ -333,6 +338,7 @@ async function loadFromServer() {
     bodyTrend,
     sessions,
     jobs,
+    lastCheckin,
     notes,
     availability,
     decisions,

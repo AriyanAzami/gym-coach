@@ -6,7 +6,7 @@ import * as store from './store.js';
 import { h, cleanText, fmtLoad, fmtDate, fmtRest, encodeJobPrompt, toast, sheet, closeSheet, confirm, el, singleFlight, shrinkImage, topbarTools } from './ui.js';
 import { healthAlert } from './screens-health.js';
 import { nav } from './nav.js';
-import { planForDay, volumeVsTarget, ymd, isoWeekStart, nextDayIndex, deloadDue, newWeighIns } from './engine.js';
+import { planForDay, volumeVsTarget, ymd, isoWeekStart, nextDayIndex, deloadDue, newWeighIns, checkinDue } from './engine.js';
 
 /* Which day the rotation points at. The view answers this; with no answer and
    days present, fall back to the first day rather than showing nothing. */
@@ -76,6 +76,20 @@ function deloadBanner() {
     <div class="eyebrow">Deload due</div>
     ${reasons.map((r) => `<p class="small">${h(r.text)}</p>`).join('')}
     <button class="btn primary full" data-action="ask-deload">Ask the coach for a deload week</button>
+  </div>`;
+}
+
+function checkinBanner() {
+  const { jobs, lastCheckin, activeBlock, rules } = store.state;
+  const due = checkinDue({
+    jobs: [...(jobs ?? []), ...(lastCheckin ? [lastCheckin] : [])],
+    activeBlock, rules, today: ymd(new Date()),
+  });
+  if (!due) return '';
+  return `<div class="card">
+    <div class="eyebrow">Check-in due</div>
+    <p class="small">${due.days} days since ${h(fmtDate(due.since))}. The coach reviews what you logged against the block and says what to change.</p>
+    <button class="btn primary full" data-action="run-checkin">Run a check-in</button>
   </div>`;
 }
 
@@ -233,7 +247,7 @@ export function render() {
   }
 
   const warning = plan.reason ? `<div class="banner bad">${h(plan.reason)}</div>` : '';
-  return page(plan.dayName ?? 'Today', deloadBanner() + unfinishedBanner() + warning + planCard(plan)
+  return page(plan.dayName ?? 'Today', deloadBanner() + checkinBanner() + unfinishedBanner() + warning + planCard(plan)
     + statsCard() + volumeLine() + sessionAction(todaysSession()));
 }
 
@@ -300,6 +314,15 @@ export const actions = {
     } catch (err) {
       toast(err.message ?? 'Could not send the job', 'bad');
     }
+  }),
+  'run-checkin': singleFlight(async () => {
+    try {
+      await store.dispatchJob('checkin', encodeJobPrompt({}) || null, null);
+      toast('Sent to the coach');
+    } catch (err) {
+      toast(err.message ?? 'Could not send the job', 'bad');
+    }
+    nav.refresh();
   }),
   'resume-session': (node) => nav.go('workout', { sessionId: node.dataset.id }),
   'finish-unfinished': (node) => nav.go('workout', { sessionId: node.dataset.id, openFinish: true }),

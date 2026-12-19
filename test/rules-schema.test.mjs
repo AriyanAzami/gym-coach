@@ -19,7 +19,7 @@ test('the schema declares draft 2020-12 and forbids extra sections', () => {
 });
 
 // Sections added after rules v2 shipped are optional so older documents still validate.
-const OPTIONAL_SECTIONS = ['redundancy', 'coverage'];
+const OPTIONAL_SECTIONS = ['redundancy', 'coverage', 'checkin'];
 
 test('every section is required except the optional ones', () => {
   const sections = Object.keys(rulesSchema.properties).filter((s) => !OPTIONAL_SECTIONS.includes(s));
