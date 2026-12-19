@@ -1,0 +1,171 @@
+import Observation
+import SwiftUI
+import UIKit
+import WebKit
+
+enum LinkPolicy: Equatable {
+    case allow
+    case loadInPlace
+    case openExternally
+
+    private static let inlineSchemes: Set<String> = ["about", "blob", "data", "javascript"]
+
+    /// `targetIsMainFrame` is nil when the link asks for a new window.
+    static func decide(url: URL, appURL: URL, targetIsMainFrame: Bool?) -> LinkPolicy {
+        let scheme = url.scheme?.lowercased() ?? ""
+        if inlineSchemes.contains(scheme) { return .allow }
+        guard scheme == "http" || scheme == "https" else { return .openExternally }
+
+        let sameHost = url.host()?.lowercased() == appURL.host()?.lowercased()
+        switch targetIsMainFrame {
+        case nil: return sameHost ? .loadInPlace : .openExternally
+        case true?: return sameHost ? .allow : .openExternally
+        case false?: return .allow
+        }
+    }
+}
+
+@MainActor
+@Observable
+final class WebController {
+    let webView: WKWebView
+    private(set) var loadError: String? = nil
+
+    private let appURL: URL
+    @ObservationIgnored private var lastURL: URL
+    private let navigator: WebNavigator
+    @ObservationIgnored private var loadWaiters: [CheckedContinuation<Void, Never>] = []
+
+    init(appURL: URL) {
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .default()
+        configuration.allowsInlineMediaPlayback = true
+
+        let webView = WKWebView(frame: .zero, configuration: configuration)
+        webView.allowsBackForwardNavigationGestures = true
+        let navigator = WebNavigator()
+        webView.navigationDelegate = navigator
+        let refresh = UIRefreshControl()
+        refresh.addTarget(navigator, action: #selector(WebNavigator.pullToRefresh(_:)), for: .valueChanged)
+        webView.scrollView.refreshControl = refresh
+
+        self.webView = webView
+        self.navigator = navigator
+        self.appURL = appURL
+        lastURL = appURL
+        navigator.controller = self
+        webView.load(URLRequest(url: appURL))
+    }
+
+    func load(_ url: URL) {
+        loadError = nil
+        lastURL = url
+        webView.load(URLRequest(url: url))
+    }
+
+    /// After a failed load the web view still shows the last page that worked,
+    /// so retrying means requesting the failed URL again, not reloading.
+    func reload() {
+        if loadError != nil || webView.url == nil {
+            load(lastURL)
+        } else {
+            webView.reload()
+        }
+    }
+
+    func decidePolicy(for url: URL, targetIsMainFrame: Bool?) -> LinkPolicy {
+        LinkPolicy.decide(url: url, appURL: appURL, targetIsMainFrame: targetIsMainFrame)
+    }
+
+    func openExternally(_ url: URL) {
+        UIApplication.shared.open(url)
+    }
+
+    fileprivate func didFinish() {
+        loadError = nil
+        if let url = webView.url { lastURL = url }
+        endLoading()
+    }
+
+    fileprivate func didFail(_ error: any Error) {
+        endLoading()
+        let error = error as NSError
+        if error.domain == NSURLErrorDomain && error.code == NSURLErrorCancelled { return }
+        // 102 is WebKit's "frame load interrupted", raised when a navigation is cancelled by policy.
+        if error.domain == "WebKitErrorDomain" && error.code == 102 { return }
+        loadError = error.localizedDescription
+    }
+
+    private func endLoading() {
+        webView.scrollView.refreshControl?.endRefreshing()
+        let waiters = loadWaiters
+        loadWaiters.removeAll()
+        waiters.forEach { $0.resume() }
+    }
+
+    private func waitForLoad() async {
+        await withCheckedContinuation { loadWaiters.append($0) }
+    }
+}
+
+extension WebController: WebSessionHost {
+    func evaluateString(_ expression: String) async throws -> String? {
+        if webView.isLoading { await waitForLoad() }
+        let value = try await webView.callAsyncJavaScript("return \(expression);", contentWorld: .page)
+        return value as? String
+    }
+
+    func reloadAndWait() async {
+        reload()
+        await waitForLoad()
+    }
+}
+
+@MainActor
+private final class WebNavigator: NSObject, WKNavigationDelegate {
+    weak var controller: WebController?
+
+    @objc func pullToRefresh(_ sender: UIRefreshControl) {
+        controller?.reload()
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
+        guard let url = navigationAction.request.url, let controller else { return .allow }
+        switch controller.decidePolicy(for: url, targetIsMainFrame: navigationAction.targetFrame?.isMainFrame) {
+        case .allow:
+            return .allow
+        case .loadInPlace:
+            controller.load(url)
+            return .cancel
+        case .openExternally:
+            controller.openExternally(url)
+            return .cancel
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        controller?.didFinish()
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) {
+        controller?.didFail(error)
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) {
+        controller?.didFail(error)
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        controller?.reload()
+    }
+}
+
+struct WebView: UIViewRepresentable {
+    let controller: WebController
+
+    func makeUIView(context: Context) -> WKWebView {
+        controller.webView
+    }
+
+    func updateUIView(_ uiView: WKWebView, context: Context) {}
+}
