@@ -13,10 +13,15 @@ final class SupabaseSessionTests: XCTestCase {
         XCTAssertEqual(config.readSessionJavaScript, #"window.localStorage.getItem("sb-abcdefghijklmnop-auth-token")"#)
     }
 
-    func testPublicConfigMatchesTheWebApp() {
+    func testPublicConfigMatchesTheWebApp() throws {
         XCTAssertEqual(SupabaseConfig.public.url.absoluteString, "https://pdioiedbpiryccrtrynn.supabase.co")
         XCTAssertEqual(SupabaseConfig.public.projectRef, "pdioiedbpiryccrtrynn")
-        XCTAssertFalse(SupabaseConfig.public.anonKey.isEmpty)
+        let repo = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let webConfig = try String(contentsOf: repo.appendingPathComponent("app/js/config.js"), encoding: .utf8)
+        XCTAssertTrue(webConfig.contains("SUPABASE_ANON_KEY = '\(SupabaseConfig.public.anonKey)'"))
+        XCTAssertTrue(webConfig.contains("SUPABASE_URL = '\(SupabaseConfig.public.url.absoluteString)'"))
     }
 
     func testParsesTheStoredSession() throws {
