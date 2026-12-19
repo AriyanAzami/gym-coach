@@ -208,6 +208,15 @@ extension CoachEngine {
         var due: Bool
         var reasons: [DeloadReason]
     }
+
+    /// Logged weekly sets for one muscle against the rules minimum. `target` and
+    /// `shortBy` are missing when the rules give that muscle no minimum.
+    struct VolumeRow: Codable, Hashable, Sendable {
+        var muscle: String
+        var sets: Double
+        var target: Double?
+        var shortBy: Double?
+    }
 }
 
 // The typed surface Today and Log use. Names follow engine.js; `today` is always
@@ -255,6 +264,10 @@ extension CoachEngine {
     func deloadDue(liftState: [LiftState], sessions: [Session], activeBlock: Block?, rules: JSONValue, today: LocalDate) throws -> DeloadStatus {
         try call("deloadDue", DeloadArguments(liftState: liftState, sessions: sessions, activeBlock: activeBlock, rules: rules, today: today))
     }
+
+    func volumeVsTarget(weeklyVolume: [WeeklyVolumeRow], rules: JSONValue) throws -> [VolumeRow] {
+        try call("volumeVsTarget", VolumeArguments(weeklyVolume: weeklyVolume, rules: rules))
+    }
 }
 
 // Property names are the engine's own parameter names. A nil optional is left
@@ -291,6 +304,11 @@ private struct CheckinArguments: Encodable {
     let activeBlock: CoachEngine.Block?
     let rules: JSONValue
     let today: LocalDate
+}
+
+private struct VolumeArguments: Encodable {
+    let weeklyVolume: [WeeklyVolumeRow]
+    let rules: JSONValue
 }
 
 private struct DeloadArguments: Encodable {

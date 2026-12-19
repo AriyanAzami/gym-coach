@@ -150,7 +150,7 @@ public struct SupabaseREST: Sendable {
         return HTTPRequest(method: method, url: url, headers: headers, body: body)
     }
 
-    private func get<T: Decodable>(_ table: String, _ query: [(String, String)]) async throws -> T {
+    func get<T: Decodable>(_ table: String, _ query: [(String, String)]) async throws -> T {
         try await send(makeRequest(method: "GET", table: table, query: query))
     }
 
@@ -160,7 +160,8 @@ public struct SupabaseREST: Sendable {
         return try await send(makeRequest(method: "POST", table: table, body: try encoder.encode(rows)))
     }
 
-    private func send<T: Decodable>(_ request: HTTPRequest) async throws -> T {
+    /// The response to a request that succeeded, undecoded.
+    func response(for request: HTTPRequest) async throws -> HTTPResponse {
         let response: HTTPResponse
         do {
             response = try await transport.send(request)
@@ -175,8 +176,13 @@ public struct SupabaseREST: Sendable {
         guard (200..<300).contains(response.status) else {
             throw Self.error(for: response)
         }
+        return response
+    }
+
+    private func send<T: Decodable>(_ request: HTTPRequest) async throws -> T {
+        let reply = try await response(for: request)
         do {
-            return try JSONDecoder().decode(T.self, from: response.body)
+            return try JSONDecoder().decode(T.self, from: reply.body)
         } catch {
             throw SupabaseError.decoding(String(describing: error))
         }

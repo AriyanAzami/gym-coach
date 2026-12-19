@@ -73,6 +73,13 @@ final class WebController {
         }
     }
 
+    /// The web app has no routes, so a section is reached by pressing its nav
+    /// button, as the person would.
+    func show(_ section: WebSection) {
+        let script = "(document.querySelector('.tab[data-tab=\"\(section.rawValue)\"]')?.click(), null)"
+        Task { _ = try? await evaluateString(script) }
+    }
+
     func decidePolicy(for url: URL, targetIsMainFrame: Bool?) -> LinkPolicy {
         LinkPolicy.decide(url: url, appURL: appURL, targetIsMainFrame: targetIsMainFrame)
     }
@@ -165,12 +172,40 @@ private final class WebNavigator: NSObject, WKNavigationDelegate {
     }
 }
 
+/// Each web tab has its own host, and the one web view moves into whichever host
+/// is on screen, so the web app keeps its state across tabs.
 struct WebView: UIViewRepresentable {
     let controller: WebController
 
-    func makeUIView(context: Context) -> WKWebView {
-        controller.webView
+    func makeUIView(context: Context) -> WebHostView {
+        WebHostView(webView: controller.webView)
     }
 
-    func updateUIView(_ uiView: WKWebView, context: Context) {}
+    func updateUIView(_ uiView: WebHostView, context: Context) {
+        uiView.adopt()
+    }
+}
+
+final class WebHostView: UIView {
+    private let webView: WKWebView
+
+    init(webView: WKWebView) {
+        self.webView = webView
+        super.init(frame: .zero)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        adopt()
+    }
+
+    func adopt() {
+        guard window != nil, webView.superview !== self else { return }
+        webView.removeFromSuperview()
+        webView.frame = bounds
+        webView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        addSubview(webView)
+    }
 }

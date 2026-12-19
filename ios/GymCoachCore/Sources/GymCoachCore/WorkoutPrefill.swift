@@ -88,7 +88,9 @@ public enum WorkoutPrefill {
         return components.url
     }
 
-    private static func rounded(_ value: Double?) -> Int? {
+    /// `Math.round`, for the integer columns of `sessions`. nil for a missing,
+    /// negative or non-finite value.
+    public static func rounded(_ value: Double?) -> Int? {
         guard let value, value.isFinite, value >= 0 else { return nil }
         return Int((value + 0.5).rounded(.down))
     }

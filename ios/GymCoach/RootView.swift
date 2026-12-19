@@ -8,20 +8,38 @@ final class AppModel {
     let web: WebController
     let calendar: CalendarPlanModel
     let health: HealthSyncModel
+    let router: AppRouter
+    let training: TrainingStore
+    let today: TodayModel
+    let log: LogModel
+    private let network: NetworkWatcher
 
     init() {
         let web = WebController(appURL: AppConfig.webAppURL)
         let bridge = SessionBridge(host: web)
         let tokenProvider: @MainActor () async throws -> SessionToken = { try await bridge.currentToken() }
         let makeREST: @MainActor (String) -> SupabaseREST = { SupabaseREST(config: AppConfig.supabase, accessToken: $0) }
+        let router = AppRouter()
+        let training = TrainingStore(
+            backend: SupabaseTrainingBackend(tokenProvider: tokenProvider, makeREST: makeREST),
+            outbox: Outbox(fileURL: TrainingStore.outboxURL())
+        )
 
         self.web = web
+        self.router = router
+        self.training = training
+        today = TodayModel(store: training)
+        log = LogModel(store: training, alerts: NotificationRestAlerts(), health: HealthKitSource())
+        network = NetworkWatcher { training.flushSoon() }
         calendar = CalendarPlanModel(
             source: EventKitCalendarSource(),
             defaults: .standard,
             tokenProvider: tokenProvider,
             makeREST: makeREST,
-            onSaved: { web.reload() },
+            onSaved: {
+                web.reload()
+                Task { await training.load() }
+            },
             reloadWebApp: { web.reload() }
         )
         health = HealthSyncModel(
@@ -29,7 +47,10 @@ final class AppModel {
             tokenProvider: tokenProvider,
             makeREST: makeREST,
             webAppURL: AppConfig.webAppURL,
-            openInWebView: { web.load($0) },
+            openInWebView: {
+                web.load($0)
+                router.reveal(.coach)
+            },
             reloadWebApp: { web.reload() }
         )
     }
@@ -48,32 +69,46 @@ enum Panel: String, Identifiable {
 struct RootView: View {
     let app: AppModel
     @State private var panel: Panel?
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
-        NavigationStack {
-            WebView(controller: app.web)
-                .overlay {
-                    if let error = app.web.loadError {
-                        LoadErrorView(message: error) { app.web.reload() }
-                    }
+        let router = app.router
+        TabView(selection: Binding(get: { router.tab }, set: { router.select($0) })) {
+            Tab("Today", systemImage: "sun.max", value: AppTab.today) {
+                NavigationStack {
+                    TodayView(
+                        model: app.today,
+                        onBanner: { handle($0) },
+                        onOpenWeb: { router.open($0) },
+                        onReloadWeb: { app.web.reload() }
+                    )
+                    .toolbar { tools }
                 }
-                .navigationTitle("Gym Coach")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Menu {
-                            Button("Plan from Calendar", systemImage: "calendar") { panel = .calendar }
-                            Button("Health sync", systemImage: "heart.text.square") { panel = .health }
-                            Divider()
-                            Button("Reload", systemImage: "arrow.clockwise") { app.web.reload() }
-                            #if DEBUG
-                            Button("Design gallery", systemImage: "swatchpalette") { panel = .gallery }
-                            #endif
-                        } label: {
-                            Label("Tools", systemImage: "ellipsis.circle")
-                        }
-                    }
+            }
+            Tab("Log", systemImage: "checklist", value: AppTab.log) {
+                NavigationStack {
+                    LogView(model: app.log, onOpenToday: { router.select(.today) })
+                        .toolbar { tools }
                 }
+            }
+            Tab("Block", systemImage: "square.grid.2x2", value: AppTab.block) {
+                webTab("Block")
+            }
+            Tab("Progress", systemImage: "chart.line.uptrend.xyaxis", value: AppTab.progress) {
+                webTab("Progress")
+            }
+            Tab("Coach", systemImage: "text.bubble", value: AppTab.coach) {
+                webTab("Coach")
+            }
+        }
+        .tabBarMinimizeBehavior(router.tab == .log ? .never : .onScrollDown)
+        .tabViewBottomAccessory {
+            SessionAccessory(
+                today: app.today,
+                log: app.log,
+                onStart: { start() },
+                onOpenLog: { router.select(.log) }
+            )
         }
         .sheet(item: $panel) { panel in
             switch panel {
@@ -83,6 +118,68 @@ struct RootView: View {
             case .gallery: DesignGallery()
             #endif
             }
+        }
+        .onChange(of: router.webRequest) { _, request in
+            if let request { app.web.show(request.section) }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            guard phase == .active else { return }
+            Task {
+                await app.training.flush()
+                await app.training.load()
+            }
+        }
+        .task { await app.training.load() }
+    }
+
+    private func webTab(_ title: String) -> some View {
+        NavigationStack {
+            WebView(controller: app.web)
+                .overlay {
+                    if let error = app.web.loadError {
+                        LoadErrorView(message: error) { app.web.reload() }
+                    }
+                }
+                .navigationTitle(title)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { tools }
+        }
+    }
+
+    @ToolbarContentBuilder
+    private var tools: some ToolbarContent {
+        ToolbarItem(placement: .topBarTrailing) {
+            Menu {
+                Button("Plan from Calendar", systemImage: "calendar") { panel = .calendar }
+                Button("Health sync", systemImage: "heart.text.square") { panel = .health }
+                Button("Settings", systemImage: "gearshape") { app.router.open(.settings) }
+                Divider()
+                Button("Reload", systemImage: "arrow.clockwise") {
+                    app.web.reload()
+                    Task { await app.training.load() }
+                }
+                #if DEBUG
+                Button("Design gallery", systemImage: "swatchpalette") { panel = .gallery }
+                #endif
+            } label: {
+                Label("Tools", systemImage: "ellipsis.circle")
+            }
+        }
+    }
+
+    private func start() {
+        Task {
+            if await app.today.start() != nil { app.router.select(.log) }
+        }
+    }
+
+    private func handle(_ action: TodayBanner.Action) {
+        switch action {
+        case .finish(let sessionID):
+            app.router.select(.log)
+            Task { await app.log.open(sessionID, finishing: true) }
+        case .openWeb(let section):
+            app.router.open(section)
         }
     }
 }

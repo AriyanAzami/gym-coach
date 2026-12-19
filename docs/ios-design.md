@@ -36,12 +36,19 @@ rack** it is a quiet reading room for the plan, trends and the coach's writing.
 | Today | B | native |
 | Log | B | native |
 | Block | later | web view inside native navigation |
-| Progress (Lifts, Volume, Body, Calendar) | C | native |
+| Progress (Lifts, Volume, Body, Calendar) | C | native; web view until then |
 | Coach (Coach, Journal) | later | web view |
 | Gear: Health, Settings, rules editor | later | web view; the rules editor keeps `rules-check.js` |
 
+There are five tabs: Today, Log, Block, Progress and Coach, so the iPhone never
+adds a More tab. The three web tabs share one web view, which moves into
+whichever web tab is on screen. Picking a web tab presses that section's button
+in the web app's own nav, because the web app has no routes. Settings is in the
+⋯ menu and opens in the Coach tab.
+
 The tab bar shrinks while scrolling on every tab except Log. The ⋯ menu keeps
-Plan from Calendar and Health sync. In Debug builds it also has Design gallery.
+Plan from Calendar, Health sync, Settings and Reload. In Debug builds it also
+has Design gallery.
 
 **Today** has the day name as its large title and the number of exercises and
 sets below. Then come the status banners (unfinished workout, deload due,
@@ -64,7 +71,8 @@ The Finish sheet is filled in from the HealthKit workout.
 1. **Start becomes the session.** The Start pill and the session pill share a
    `glassEffectID` in one `GlassEffectContainer`. Tapping Start writes the
    session rows, the pill morphs into "Bench · resting" in the accessory, and
-   the first lift's plate moves into the Log card, with a medium impact haptic.
+   the first lift's plate moves into the Log card, with a heavy impact haptic.
+   Under Reduce Motion the morph is a crossfade.
 2. **Rest follows you.** One `endsAt` drives the in-app clock, the Lock Screen
    Live Activity and the Dynamic Island. At zero the phone gives a warning
    haptic and a short chime, delivered as a time-sensitive notification. The
@@ -127,9 +135,10 @@ Accent is used only for the primary action, completed sets and chart marks.
 
 **Numerals** (`NumeralRole`): hero 56, timer 40, title 28, row 22, inline 17,
 caption 13. **Spacing** (`Space`): 4, 8, 12, 16, 20, 24, 32. **Radius**: plate
-20, card 16, row 12. **Haptics** (`Haptic`): set logged is a medium impact,
-exercise done is success, rest ticks are light impacts, rest over is a warning,
-a stepper step is a selection tick, and undo is a light impact.
+20, card 16, row 12. **Haptics** (`Haptic`): session started is a heavy impact,
+set logged is a medium impact, exercise done is success, rest ticks are light
+impacts, rest over is a warning, a stepper step is a selection tick, and undo is
+a light impact.
 
 ## Components (`ios/GymCoach/Design/`)
 
@@ -142,6 +151,43 @@ a stepper step is a selection tick, and undo is a light impact.
 - `SetRow`: tap to log at the target, or long-press for the inline stepper. The
   stepper's arithmetic is in `SetDraft`.
 - `StatusBanner`: an opaque warn or bad card with one action.
+
+## Training data (`ios/GymCoach/Training/`, `GymCoachCore`)
+
+Today and Log read the same rows as `loadFromServer` in store.js, over PostgREST
+with the session borrowed from the web view. `TrainingStore` holds them, along
+with the open session, and is the only thing that writes.
+
+Every write is laid over the local rows first, as `mirror` does in store.js, and
+then queued in `Outbox`, a JSON file in Application Support. Ids are made on the
+phone before anything is sent. Retrying a write sends the same id, so a reply
+lost after an insert landed can't make a second set. A duplicate key on a
+resend counts as success once the ids are found on the server. The outbox
+flushes:
+
+- after each write,
+- when the network comes back,
+- when the app comes to the foreground.
+
+Errors are classified as `classifyError` does in store.js. A network or token
+failure stops the flush so that order is kept. A rejected write is marked failed
+and stays on the phone, while the writes behind it still go.
+
+Undo takes back a write that has not been sent. Once a write is sent, undo
+queues the compensating write: a delete for a new set, or the old values for a
+corrected one. Queued writes are laid over freshly loaded rows too, so a set
+logged with no signal never disappears from the screen.
+
+Write shapes copy `app/js` key for key:
+
+- `startSession`: a session, then one frozen target per exercise.
+- `prescribedRows`: a set.
+- Edit sets: a set update.
+- `save-finish`: the session finish.
+
+The "Next time" target comes from `nextTarget`, given a `lift_state` row built
+from this session's sets the way the `lift_exposures` and `lift_state` views
+build it.
 
 ## Engine host (`ios/GymCoach/Engine/`)
 
