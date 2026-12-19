@@ -73,7 +73,7 @@ public struct AvailabilityInsert: Encodable, Hashable, Sendable {
     }
 }
 
-public struct AvailabilityRow: Decodable, Hashable, Sendable {
+public struct AvailabilityRow: Codable, Hashable, Sendable {
     public let id: String
     public let startsOn: LocalDate
     public let endsOn: LocalDate

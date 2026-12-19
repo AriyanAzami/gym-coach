@@ -80,7 +80,7 @@ final class HealthSyncModel {
         openInWebView: @escaping @MainActor (URL) -> Void,
         reloadWebApp: @escaping @MainActor () -> Void = {},
         now: @escaping @Sendable () -> Date = { Date() },
-        timeZone: TimeZone = .current
+        timeZone: TimeZone = .autoupdatingCurrent
     ) {
         self.source = source
         self.tokenProvider = tokenProvider

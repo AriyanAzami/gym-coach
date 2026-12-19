@@ -4,6 +4,8 @@ import SwiftUI
 struct LogView: View {
     @Bindable var model: LogModel
     let onOpenToday: () -> Void
+    @State private var showingFailedWrites = false
+    @State private var confirmSkipExercise: LogExercise?
 
     var body: some View {
         Group {
@@ -31,7 +33,14 @@ struct LogView: View {
                 } description: {
                     Text(message ?? "This session has no exercises.")
                 } actions: {
-                    GlassPillButton("Finish session") { Task { await model.beginFinish() } }
+                    if message != nil, let sessionID = model.store.detail?.session.id {
+                        GlassPillButton("Try again", prominent: true) {
+                            Task { await model.store.open(sessionID, force: true) }
+                        }
+                    }
+                    if model.isSessionOpen {
+                        GlassPillButton("Finish session") { Task { await model.beginFinish() } }
+                    }
                 }
             case .exercises(let exercises):
                 list(exercises)
@@ -53,6 +62,26 @@ struct LogView: View {
         .sheet(item: $model.finishForm) { form in
             FinishSheet(form: form, problem: model.finishProblem) { await model.finish($0) }
         }
+        .sheet(isPresented: $showingFailedWrites) {
+            FailedWritesSheet(store: model.store)
+        }
+        .confirmationDialog(
+            "Skip \(confirmSkipExercise?.name ?? "exercise")?",
+            isPresented: Binding(get: { confirmSkipExercise != nil }, set: { if !$0 { confirmSkipExercise = nil } }),
+            titleVisibility: .visible
+        ) {
+            if let exercise = confirmSkipExercise {
+                Button("Delete sets and skip", role: .destructive) {
+                    confirmSkipExercise = nil
+                    Task { await model.skipExercise(exercise.id) }
+                }
+            }
+            Button("Cancel", role: .cancel) { confirmSkipExercise = nil }
+        } message: {
+            if let exercise = confirmSkipExercise {
+                Text("This will delete \(exercise.loggedCount) logged \(exercise.loggedCount == 1 ? "set" : "sets"). Undo skip will not restore them.")
+            }
+        }
         .haptic(.exerciseDone, trigger: model.exercisesDoneCount)
         .haptic(.restOver, trigger: model.restFinishedCount)
         .haptic(.undo, trigger: model.undoCount)
@@ -63,19 +92,33 @@ struct LogView: View {
         let focused = model.focused
         return ScrollView {
             VStack(alignment: .leading, spacing: Space.m) {
+                if !model.isSessionOpen {
+                    StatusBanner(
+                        kind: .warn,
+                        title: "This session is finished",
+                        message: "It was finished elsewhere, so new sets are locked.",
+                        actionTitle: "Close",
+                        action: { model.store.close() }
+                    )
+                }
                 if let message = model.store.syncMessage {
                     StatusBanner(kind: .warn, title: "\(model.store.pendingWrites) not saved yet",
                                  message: "Kept on this phone and sent when the server answers. \(message)")
                 }
                 if model.store.failedWrites > 0 {
-                    StatusBanner(kind: .bad, title: "\(model.store.failedWrites) could not be saved",
-                                 message: "The server refused them. They stay on this phone until they are dealt with.")
+                    StatusBanner(
+                        kind: .bad,
+                        title: "\(model.store.failedWrites) could not be saved",
+                        message: "The server refused them. They stay on this phone until they are dealt with.",
+                        actionTitle: "Review",
+                        action: { showingFailedWrites = true }
+                    )
                 }
                 if let problem = model.problem {
                     StatusBanner(kind: .bad, title: "Could not log that set", message: problem)
                 }
                 if let rest = model.rest {
-                    RestCard(rest: rest) { model.skipRest() }
+                    RestCard(rest: rest, skip: { model.skipRest() }, onExpired: { model.syncRest() })
                 }
                 if let focused {
                     focusedCard(focused)
@@ -83,11 +126,13 @@ struct LogView: View {
                 ForEach(exercises.filter { $0.id != focused?.id }) { exercise in
                     collapsedRow(exercise)
                 }
-                GlassPillButton("Finish session", systemImage: "flag.checkered", prominent: model.allFinished) {
-                    Task { await model.beginFinish() }
+                if model.isSessionOpen {
+                    GlassPillButton("Finish session", systemImage: "flag.checkered", prominent: model.allFinished) {
+                        Task { await model.beginFinish() }
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, Space.s)
                 }
-                .frame(maxWidth: .infinity)
-                .padding(.top, Space.s)
             }
             .padding(Space.m)
         }
@@ -102,7 +147,7 @@ struct LogView: View {
                         .foregroundStyle(Palette.ink)
                     if exercise.perHand { PerHandBadge() }
                     Spacer(minLength: Space.xs)
-                    Text("\(exercise.loggedCount) of \(exercise.targetSets)")
+                    Text(exercise.isSkipped ? "Skipped" : "\(exercise.loggedCount) of \(exercise.targetSets)")
                         .numeral(.caption)
                         .foregroundStyle(Palette.muted)
                 }
@@ -116,19 +161,48 @@ struct LogView: View {
                         .font(.footnote)
                         .foregroundStyle(Palette.muted)
                 }
-                ForEach(exercise.sets) { set in
-                    SetRow(number: set.number, target: set.draft, unit: exercise.unit,
-                           loadStep: exercise.loadStep ?? 0, status: set.status) { draft in
-                        Task { await model.log(draft, setNumber: set.number, in: exercise.id) }
-                    }
-                }
-                if exercise.loadStep == nil, exercise.target.load != nil {
-                    Text("The rules give no load step for this exercise, so only reps can be stepped.")
-                        .font(.footnote)
+                if exercise.isSkipped {
+                    Text("Skipped for this session.")
+                        .font(.subheadline)
                         .foregroundStyle(Palette.muted)
-                }
-                if let note = model.nextTimes[exercise.id] {
-                    nextTime(note)
+                    if model.isSessionOpen {
+                        Button("Undo skip") {
+                            Task { await model.unskipExercise(exercise.id) }
+                        }
+                        .buttonStyle(.plain)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Palette.accent)
+                        .frame(minHeight: Hit.minimum, alignment: .leading)
+                    }
+                } else {
+                    ForEach(exercise.sets) { set in
+                        SetRow(number: set.number, target: set.draft, unit: exercise.unit,
+                               loadStep: exercise.loadStep ?? 0, status: set.status) { draft in
+                            Task { await model.log(draft, setNumber: set.number, in: exercise.id) }
+                        }
+                        .disabled(!model.isSessionOpen)
+                    }
+                    if exercise.loadStep == nil, exercise.target.load != nil {
+                        Text("The rules give no load step for this exercise, so only reps can be stepped.")
+                            .font(.footnote)
+                            .foregroundStyle(Palette.muted)
+                    }
+                    if let note = model.nextTimes[exercise.id] {
+                        nextTime(note)
+                    }
+                    if model.isSessionOpen {
+                        Button("Skip exercise") {
+                            if exercise.loggedCount > 0 {
+                                confirmSkipExercise = exercise
+                            } else {
+                                Task { await model.skipExercise(exercise.id) }
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Palette.muted)
+                        .frame(minHeight: Hit.minimum, alignment: .leading)
+                    }
                 }
             }
         }
@@ -191,6 +265,7 @@ struct LogView: View {
 struct RestCard: View {
     let rest: RestState
     let skip: () -> Void
+    var onExpired: (() -> Void)? = nil
 
     var body: some View {
         PlateCard {
@@ -200,7 +275,7 @@ struct RestCard: View {
                         .font(.caption.weight(.bold))
                         .tracking(1)
                         .foregroundStyle(Palette.muted)
-                    RestClock(endsAt: rest.endsAt, role: .timer)
+                    RestClock(endsAt: rest.endsAt, role: .timer, onExpired: onExpired)
                 }
                 Spacer(minLength: Space.s)
                 GlassPillButton("Skip rest", action: skip)
@@ -213,6 +288,7 @@ struct RestCard: View {
 struct RestClock: View {
     let endsAt: Date
     var role: NumeralRole = .timer
+    var onExpired: (() -> Void)? = nil
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { context in
@@ -221,6 +297,12 @@ struct RestClock: View {
                 .numeral(role)
                 .foregroundStyle(Palette.ink)
                 .accessibilityLabel("Rest, \(left) seconds left")
+                .onChange(of: left == 0) { _, expired in
+                    if expired { onExpired?() }
+                }
+                .onAppear {
+                    if left == 0 { onExpired?() }
+                }
         }
     }
 }
@@ -274,6 +356,30 @@ struct FinishSheet: View {
                 case .none:
                     EmptyView()
                 }
+                if !form.healthCandidates.isEmpty {
+                    Section("Apple Watch workouts") {
+                        Text("Pick the workout that matches this session, or fill the fields by hand.")
+                            .font(.footnote)
+                            .foregroundStyle(Palette.muted)
+                        ForEach(form.healthCandidates, id: \.start) { candidate in
+                            Button {
+                                form.selectCandidate(candidate)
+                            } label: {
+                                VStack(alignment: .leading, spacing: Space.xxs) {
+                                    Text("\(candidate.start.formatted(date: .omitted, time: .shortened)) – \(candidate.end.formatted(date: .omitted, time: .shortened))")
+                                        .font(.headline)
+                                        .foregroundStyle(Palette.ink)
+                                    let mins = Int((candidate.duration / 60).rounded())
+                                    let calText = candidate.activeKilocalories.map { " · \(Int($0.rounded())) kcal" } ?? ""
+                                    Text("\(mins) min\(calText)")
+                                        .font(.footnote.monospacedDigit())
+                                        .foregroundStyle(Palette.muted)
+                                }
+                                .frame(minHeight: Hit.minimum, alignment: .leading)
+                            }
+                        }
+                    }
+                }
                 Section("Workout") {
                     field("Duration", unit: "min", text: $form.durationMin)
                     field("Effort", unit: "1–10", text: $form.effort)
@@ -326,5 +432,98 @@ struct FinishSheet: View {
                     .foregroundStyle(Palette.muted)
             }
         }
+    }
+}
+
+struct FailedWritesSheet: View {
+    let store: TrainingStore
+    @State private var confirmDiscard: PendingWrite?
+    @State private var retrying = false
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if store.failedItems.isEmpty {
+                    ContentUnavailableView("Nothing failed", systemImage: "checkmark.circle")
+                } else {
+                    Section {
+                        Text("The database rejected these changes. They stay on this phone until you retry or discard them.")
+                            .font(.footnote)
+                            .foregroundStyle(Palette.muted)
+                    }
+                    Section {
+                        ForEach(store.failedItems) { write in
+                            VStack(alignment: .leading, spacing: Space.xxs) {
+                                Text(Self.describe(write))
+                                    .font(.headline)
+                                    .foregroundStyle(Palette.ink)
+                                Text(write.queuedAt.formatted(date: .abbreviated, time: .shortened))
+                                    .font(.caption)
+                                    .foregroundStyle(Palette.muted)
+                                if let error = write.lastError {
+                                    Text(error)
+                                        .font(.footnote)
+                                        .foregroundStyle(Palette.bad)
+                                }
+                                Button("Discard", role: .destructive) {
+                                    confirmDiscard = write
+                                }
+                                .font(.subheadline.weight(.semibold))
+                                .frame(minHeight: Hit.minimum, alignment: .leading)
+                            }
+                            .padding(.vertical, Space.xxs)
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Not saved")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close") { dismiss() }
+                }
+                if !store.failedItems.isEmpty {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Retry all") {
+                            retrying = true
+                            Task {
+                                await store.flush()
+                                await store.load()
+                                retrying = false
+                                if store.failedItems.isEmpty { dismiss() }
+                            }
+                        }
+                        .disabled(retrying)
+                    }
+                }
+            }
+            .confirmationDialog(
+                "Throw this change away?",
+                isPresented: Binding(get: { confirmDiscard != nil }, set: { if !$0 { confirmDiscard = nil } }),
+                titleVisibility: .visible
+            ) {
+                if let write = confirmDiscard {
+                    Button("Discard", role: .destructive) {
+                        confirmDiscard = nil
+                        Task { await store.discardWrite(write.qid) }
+                    }
+                }
+                Button("Cancel", role: .cancel) { confirmDiscard = nil }
+            } message: {
+                Text("It was rejected by the database and has not been saved anywhere else.")
+            }
+        }
+    }
+
+    static func describe(_ write: PendingWrite) -> String {
+        let what: String = switch write.table {
+        case "sets": "Logged set"
+        case "session_exercises": "Session exercises"
+        case "sessions": "Session"
+        case "body_metrics": "Weigh-in"
+        default: write.table
+        }
+        return "\(what) (\(write.action.rawValue))"
     }
 }

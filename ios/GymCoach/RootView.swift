@@ -1,5 +1,6 @@
 import GymCoachCore
 import SwiftUI
+import UIKit
 
 @MainActor
 final class AppModel {
@@ -16,13 +17,13 @@ final class AppModel {
 
     init() {
         let web = WebController(appURL: AppConfig.webAppURL)
-        let bridge = SessionBridge(host: web)
+        let bridge = SessionBridge(host: web, refreshTransport: URLSessionTransport())
         let tokenProvider: @MainActor () async throws -> SessionToken = { try await bridge.currentToken() }
         let makeREST: @MainActor (String) -> SupabaseREST = { SupabaseREST(config: AppConfig.supabase, accessToken: $0) }
         let router = AppRouter()
         let training = TrainingStore(
             backend: SupabaseTrainingBackend(tokenProvider: tokenProvider, makeREST: makeREST),
-            outbox: Outbox(fileURL: TrainingStore.outboxURL())
+            storageDirectory: TrainingStore.storageDirectory()
         )
 
         self.web = web
@@ -122,14 +123,47 @@ struct RootView: View {
         .onChange(of: router.webRequest) { _, request in
             if let request { app.web.show(request.section) }
         }
+        .onChange(of: router.tab) { _, _ in
+            updateIdleTimer()
+        }
+        .onChange(of: app.training.detail?.session.isOpen) { _, _ in
+            updateIdleTimer()
+        }
         .onChange(of: scenePhase) { _, phase in
+            updateIdleTimer()
             guard phase == .active else { return }
+            app.log.syncRest()
             Task {
                 await app.training.flush()
                 await app.training.load()
             }
         }
-        .task { await app.training.load() }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
+            app.training.handleSignificantTimeChange()
+            Task { await app.training.load() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)) { _ in
+            app.training.handleSignificantTimeChange()
+            Task { await app.training.load() }
+        }
+        .background(
+            WebParkingView(controller: app.web, active: router.tab.section == nil)
+                .frame(width: 1, height: 1)
+                .opacity(0.001)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        )
+        .task {
+            updateIdleTimer()
+            await app.training.load()
+        }
+    }
+
+    private func updateIdleTimer() {
+        let keepAwake = scenePhase == .active
+            && app.router.tab == .log
+            && app.training.detail?.session.isOpen == true
+        UIApplication.shared.isIdleTimerDisabled = keepAwake
     }
 
     private func webTab(_ title: String) -> some View {

@@ -35,8 +35,8 @@ final class OutboxTests: XCTestCase {
         let first = try setWrite("a")
         let second = try setWrite("b", setNo: 2)
         let outbox = Outbox(fileURL: file)
-        await outbox.enqueue(first)
-        await outbox.enqueue(second)
+        try await outbox.enqueue(first)
+        try await outbox.enqueue(second)
 
         let reopened = Outbox(fileURL: file)
         let saved = await reopened.all
@@ -47,8 +47,8 @@ final class OutboxTests: XCTestCase {
     func testFlushSendsInOrderAndEmptiesTheQueue() async throws {
         let log = SendLog()
         let outbox = Outbox(fileURL: nil)
-        await outbox.enqueue(try setWrite("a"))
-        await outbox.enqueue(try setWrite("b", setNo: 2))
+        try await outbox.enqueue(try setWrite("a"))
+        try await outbox.enqueue(try setWrite("b", setNo: 2))
 
         let result = await outbox.flush { try await log.send($0) }
         XCTAssertEqual(result, Outbox.FlushResult(sent: 2, failed: 0, kept: 0))
@@ -60,8 +60,8 @@ final class OutboxTests: XCTestCase {
         let log = SendLog(failing: ["a": .retryable("offline")])
         let outbox = Outbox(fileURL: nil)
         let blocked = try setWrite("a")
-        await outbox.enqueue(blocked)
-        await outbox.enqueue(try setWrite("b", setNo: 2))
+        try await outbox.enqueue(blocked)
+        try await outbox.enqueue(try setWrite("b", setNo: 2))
 
         let result = await outbox.flush { try await log.send($0) }
         XCTAssertEqual(result, Outbox.FlushResult(sent: 0, failed: 0, kept: 2))
@@ -81,8 +81,8 @@ final class OutboxTests: XCTestCase {
     func testARejectedWriteIsKeptAndTheRestStillGo() async throws {
         let log = SendLog(failing: ["a": .rejected("violates check constraint")])
         let outbox = Outbox(fileURL: nil)
-        await outbox.enqueue(try setWrite("a"))
-        await outbox.enqueue(try setWrite("b", setNo: 2))
+        try await outbox.enqueue(try setWrite("a"))
+        try await outbox.enqueue(try setWrite("b", setNo: 2))
 
         let result = await outbox.flush { try await log.send($0) }
         XCTAssertEqual(result, Outbox.FlushResult(sent: 1, failed: 1, kept: 1))
@@ -95,7 +95,7 @@ final class OutboxTests: XCTestCase {
     func testWithdrawTakesOutAWriteNotYetSent() async throws {
         let outbox = Outbox(fileURL: nil)
         let write = try setWrite("a")
-        await outbox.enqueue(write)
+        try await outbox.enqueue(write)
 
         let withdrawn = await outbox.withdraw(write.qid)
         XCTAssertTrue(withdrawn)
@@ -108,7 +108,7 @@ final class OutboxTests: XCTestCase {
     func testAWriteBeingSentCannotBeWithdrawn() async throws {
         let outbox = Outbox(fileURL: nil)
         let write = try setWrite("a")
-        await outbox.enqueue(write)
+        try await outbox.enqueue(write)
 
         let gate = AsyncStream<Void>.makeStream()
         let entered = AsyncStream<Void>.makeStream()
@@ -131,14 +131,147 @@ final class OutboxTests: XCTestCase {
         let outbox = Outbox(fileURL: nil)
         let late = try setWrite("late", setNo: 2)
         let log = SendLog()
-        await outbox.enqueue(try setWrite("a"))
+        try await outbox.enqueue(try setWrite("a"))
 
         let result = await outbox.flush { write in
-            if write.rowIDs == ["a"] { await outbox.enqueue(late) }
+            if write.rowIDs == ["a"] { try await outbox.enqueue(late) }
             try await log.send(write)
         }
         XCTAssertEqual(result.sent, 2)
         let sent = await log.sent.map(\.rowIDs)
         XCTAssertEqual(sent, [["a"], ["late"]])
+    }
+
+    func testFlushRefusesWritesOwnedByAnotherAccount() async throws {
+        let file = temporaryFile()
+        let outbox = Outbox(fileURL: file, ownerUserID: "user-a")
+        try await outbox.enqueue(try setWrite("a"))
+
+        let reopened = Outbox(fileURL: file, ownerUserID: "user-b")
+        let log = SendLog()
+        let result = await reopened.flush(forUserID: "user-b") { try await log.send($0) }
+        XCTAssertEqual(result, Outbox.FlushResult(sent: 0, failed: 0, kept: 1))
+        let sent = await log.sent
+        XCTAssertEqual(sent, [])
+        let owner = await reopened.ownerUserID
+        XCTAssertEqual(owner, "user-a")
+    }
+
+    func testAtomicBatchEnqueueRollsBackWhenSaveFails() async throws {
+        let blocker = FileManager.default.temporaryDirectory
+            .appending(path: "outbox-blocker-\(UUID().uuidString)")
+        try Data("not-a-directory".utf8).write(to: blocker)
+        let unwritable = blocker.appending(path: "outbox.json")
+        let outbox = Outbox(fileURL: unwritable)
+
+        do {
+            try await outbox.enqueue([try setWrite("a"), try setWrite("b", setNo: 2)])
+            XCTFail("expected save error")
+        } catch {}
+
+        let count = await outbox.count
+        XCTAssertEqual(count, 0)
+    }
+
+    func testRejectedParentBlocksChildrenAndFinishInSameSession() async throws {
+        let sessionA = try PendingWrite.insert(
+            into: "sessions",
+            [SessionInsert(id: "s1", date: Fixture.day("2026-03-02"), blockID: "b1", dayIndex: 0)],
+            groupID: "s1",
+            blocksGroup: true
+        )
+        let childExercise = try PendingWrite.insert(
+            into: "session_exercises",
+            [SessionExerciseInsert(id: "sx1", sessionID: "s1", slotID: nil, exerciseID: "e1", position: 0,
+                                   targetWeight: 40, targetUnit: .kg, targetReps: 8, targetSets: 3)],
+            groupID: "s1",
+            blocksGroup: true
+        )
+        let childSet = try PendingWrite.insert(
+            into: "sets",
+            [SetInsert(id: "set1", sessionExerciseID: "sx1", setNo: 1, weight: 40, unit: .kg, reps: 8)],
+            groupID: "s1"
+        )
+        let finishA = try PendingWrite.update(
+            "sessions",
+            id: "s1",
+            SessionFinish(status: "done", durationMin: 40, calories: nil, totalCalories: nil,
+                          avgHR: nil, peakHR: nil, effort: 7, hrZones: nil, pain: "none", notes: nil),
+            groupID: "s1",
+            waitsForGroup: true
+        )
+        let otherSession = try PendingWrite.insert(
+            into: "sets",
+            [SetInsert(id: "set-other", sessionExerciseID: "sx-other", setNo: 1, weight: 30, unit: .kg, reps: 10)],
+            groupID: "s2"
+        )
+
+        let log = SendLog(failing: ["s1": .rejected("violates check")])
+        let outbox = Outbox(fileURL: nil)
+        try await outbox.enqueue([sessionA, childExercise, childSet, finishA, otherSession])
+
+        let result = await outbox.flush { try await log.send($0) }
+        XCTAssertEqual(result, Outbox.FlushResult(sent: 1, failed: 1, kept: 4))
+        let sentIDs = await log.sent.map(\.rowIDs)
+        XCTAssertEqual(sentIDs, [["set-other"]])
+        let remaining = await outbox.all
+        XCTAssertEqual(remaining.map(\.failed), [true, false, false, false])
+    }
+
+    func testFinishDoesNotOvertakeARejectedSetInSameSession() async throws {
+        let badSet = try PendingWrite.insert(
+            into: "sets",
+            [SetInsert(id: "set-bad", sessionExerciseID: "sx1", setNo: 1, weight: 40, unit: .kg, reps: 8)],
+            groupID: "s1"
+        )
+        let goodSet = try PendingWrite.insert(
+            into: "sets",
+            [SetInsert(id: "set-good", sessionExerciseID: "sx1", setNo: 2, weight: 40, unit: .kg, reps: 8)],
+            groupID: "s1"
+        )
+        let finish = try PendingWrite.update(
+            "sessions",
+            id: "s1",
+            SessionFinish(status: "done", durationMin: 45, calories: nil, totalCalories: nil,
+                          avgHR: nil, peakHR: nil, effort: 8, hrZones: nil, pain: "none", notes: nil),
+            groupID: "s1",
+            waitsForGroup: true
+        )
+
+        let log = SendLog(failing: ["set-bad": .rejected("violates check")])
+        let outbox = Outbox(fileURL: nil)
+        try await outbox.enqueue([badSet, goodSet, finish])
+
+        let first = await outbox.flush { try await log.send($0) }
+        XCTAssertEqual(first, Outbox.FlushResult(sent: 1, failed: 1, kept: 2))
+        let sentAfterFirst = await log.sent.map(\.rowIDs)
+        XCTAssertEqual(sentAfterFirst, [["set-good"]])
+
+        let discarded = await outbox.withdraw(badSet.qid)
+        XCTAssertTrue(discarded)
+        let second = await outbox.flush { try await log.send($0) }
+        XCTAssertEqual(second, Outbox.FlushResult(sent: 1, failed: 0, kept: 0))
+        let sentAfterSecond = await log.sent.map(\.rowIDs)
+        XCTAssertEqual(sentAfterSecond, [["set-good"], ["s1"]])
+    }
+
+    func testRejectedDeleteHoldsReloggedSetInSameSession() async throws {
+        let deleteOld = PendingWrite.delete(from: "sets", id: "set-old", groupID: "s1", blocksGroup: true)
+        let insertNew = try PendingWrite.insert(
+            into: "sets",
+            [SetInsert(id: "set-new", sessionExerciseID: "sx1", setNo: 1, weight: 42.5, unit: .kg, reps: 8)],
+            groupID: "s1"
+        )
+
+        let log = SendLog(failing: ["set-old": .rejected("row-level security")])
+        let outbox = Outbox(fileURL: nil)
+        try await outbox.enqueue([deleteOld, insertNew])
+
+        let result = await outbox.flush { try await log.send($0) }
+        XCTAssertEqual(result, Outbox.FlushResult(sent: 0, failed: 1, kept: 2))
+        let sent = await log.sent
+        XCTAssertEqual(sent, [])
+        let failedFlags = await outbox.all.map(\.failed)
+        XCTAssertEqual(failedFlags, [true, false])
     }
 }

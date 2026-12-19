@@ -6,6 +6,7 @@ struct TodayView: View {
     let onBanner: (TodayBanner.Action) -> Void
     let onOpenWeb: (WebSection) -> Void
     let onReloadWeb: () -> Void
+    @State private var showingFailedWrites = false
 
     var body: some View {
         let state = model.state
@@ -19,6 +20,15 @@ struct TodayView: View {
                 if let stale = model.store.staleMessage {
                     StatusBanner(kind: .warn, title: "Showing what was loaded earlier", message: stale)
                 }
+                if model.store.failedWrites > 0 {
+                    StatusBanner(
+                        kind: .bad,
+                        title: "\(model.store.failedWrites) could not be saved",
+                        message: "The server refused them. They stay on this phone until they are dealt with.",
+                        actionTitle: "Review",
+                        action: { showingFailedWrites = true }
+                    )
+                }
                 if let problem = model.startProblem {
                     StatusBanner(kind: .bad, title: "Could not start", message: problem)
                 }
@@ -30,6 +40,9 @@ struct TodayView: View {
         .navigationTitle(title(state))
         .navigationBarTitleDisplayMode(.large)
         .refreshable { await model.store.load() }
+        .sheet(isPresented: $showingFailedWrites) {
+            FailedWritesSheet(store: model.store)
+        }
     }
 
     @ViewBuilder

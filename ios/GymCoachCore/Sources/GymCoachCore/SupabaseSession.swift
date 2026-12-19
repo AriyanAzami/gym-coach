@@ -33,6 +33,14 @@ public struct SupabaseConfig: Hashable, Sendable {
     public var readSessionJavaScript: String {
         "window.localStorage.getItem(\"\(authStorageKey)\")"
     }
+
+    /// Writes a refreshed session JSON string back into supabase-js's
+    /// localStorage key so the web view stays in sync with a native refresh.
+    public func writeSessionJavaScript(_ sessionJSON: String) -> String {
+        let encoded = (try? JSONEncoder().encode(sessionJSON))
+            .map { String(decoding: $0, as: UTF8.self) } ?? "null"
+        return "(window.localStorage.setItem(\"\(authStorageKey)\", \(encoded)), null)"
+    }
 }
 
 public enum SessionTokenError: Error, Hashable, Sendable {
@@ -57,26 +65,120 @@ public struct SessionToken: Hashable, Sendable {
         try self.init(data: Data(json.utf8))
     }
 
-    public init(data: Data) throws {
+    public init(data: Data, now: Date = Date()) throws {
         struct Raw: Decodable {
             struct User: Decodable { let id: String }
             let access_token: String
             let refresh_token: String?
-            let expires_at: Double
+            let expires_at: Double?
+            let expires_in: Double?
             let user: User
         }
         guard let raw = try? JSONDecoder().decode(Raw.self, from: data), !raw.access_token.isEmpty else {
             throw SessionTokenError.malformed
         }
+        let expiry: Double
+        if let expiresAt = raw.expires_at {
+            expiry = expiresAt
+        } else if let expiresIn = raw.expires_in {
+            expiry = now.timeIntervalSince1970 + expiresIn
+        } else {
+            throw SessionTokenError.malformed
+        }
         self.init(
             accessToken: raw.access_token,
             refreshToken: raw.refresh_token,
-            expiresAt: Date(timeIntervalSince1970: raw.expires_at),
+            expiresAt: Date(timeIntervalSince1970: expiry),
             userID: raw.user.id
         )
     }
 
     public func isExpired(now: Date) -> Bool {
         now >= expiresAt
+    }
+}
+
+public struct RefreshedSession: Hashable, Sendable {
+    public let token: SessionToken
+    public let rawJSON: String
+
+    public init(token: SessionToken, rawJSON: String) {
+        self.token = token
+        self.rawJSON = rawJSON
+    }
+}
+
+/// Refreshes an expired Supabase session natively using its refresh token, so a
+/// long workout never stalls waiting on an off-screen web view.
+public enum SupabaseAuth {
+    public static func refreshSession(
+        config: SupabaseConfig,
+        refreshToken: String,
+        transport: any HTTPTransport,
+        now: Date = Date()
+    ) async throws -> RefreshedSession {
+        let endpoint = config.url.appending(path: "auth/v1/token")
+        guard var components = URLComponents(url: endpoint, resolvingAgainstBaseURL: false) else {
+            throw SupabaseError.invalidURL
+        }
+        components.queryItems = [URLQueryItem(name: "grant_type", value: "refresh_token")]
+        guard let url = components.url else { throw SupabaseError.invalidURL }
+
+        let body = try JSONEncoder().encode(["refresh_token": refreshToken])
+        let request = HTTPRequest(
+            method: "POST",
+            url: url,
+            headers: [
+                "apikey": config.anonKey,
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+            ],
+            body: body
+        )
+
+        let response: HTTPResponse
+        do {
+            response = try await transport.send(request)
+        } catch let error as SupabaseError {
+            throw error
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            throw SupabaseError.transport(error.localizedDescription)
+        }
+
+        guard (200..<300).contains(response.status) else {
+            if response.status == 400 || response.status == 401 {
+                struct AuthErrorBody: Decodable {
+                    let msg: String?
+                    let error_description: String?
+                    let message: String?
+                }
+                let parsed = try? JSONDecoder().decode(AuthErrorBody.self, from: response.body)
+                let text = parsed?.error_description ?? parsed?.msg ?? parsed?.message
+                throw SupabaseError.unauthorized(message: text)
+            }
+            throw SupabaseREST.error(for: response)
+        }
+
+        let normalizedData = normalizeExpiry(in: response.body, now: now)
+        let token: SessionToken
+        do {
+            token = try SessionToken(data: normalizedData, now: now)
+        } catch {
+            throw SupabaseError.decoding("invalid refreshed session payload")
+        }
+        return RefreshedSession(token: token, rawJSON: String(decoding: normalizedData, as: UTF8.self))
+    }
+
+    private static func normalizeExpiry(in data: Data, now: Date) -> Data {
+        guard var object = try? JSONDecoder().decode([String: JSONValue].self, from: data) else { return data }
+        if object["expires_at"] == nil, case .number(let expiresIn)? = object["expires_in"] {
+            object["expires_at"] = .number(floor(now.timeIntervalSince1970) + expiresIn)
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            if let reencoded = try? encoder.encode(object) { return reencoded }
+        }
+        return data
     }
 }

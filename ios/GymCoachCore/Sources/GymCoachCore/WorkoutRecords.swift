@@ -500,6 +500,25 @@ public struct SetUpdate: Codable, Hashable, Sendable {
     }
 }
 
+/// Updates `deviation_note` on a `session_exercises` row (e.g. `"skipped"`, or
+/// nil to undo skip), matching `skip-exercise` / `unskip-exercise` on the web.
+public struct SessionExerciseDeviation: Codable, Hashable, Sendable {
+    public let deviationNote: String?
+
+    public init(deviationNote: String?) {
+        self.deviationNote = deviationNote
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case deviationNote = "deviation_note"
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encodeOrNull(deviationNote, forKey: .deviationNote)
+    }
+}
+
 /// The Finish sheet, as `save-finish` in screens-workout.js writes it.
 public struct SessionFinish: Codable, Hashable, Sendable {
     public let status: String

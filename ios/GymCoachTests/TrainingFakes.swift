@@ -8,14 +8,23 @@ actor FakeServer {
     private(set) var received: [PendingWrite] = []
     private var stored: [String: String] = [:]
     private var lostReplies = 0
+    private var nextRejection: String?
 
     /// The next write lands, but its reply never reaches the phone.
     func loseNextReply() {
         lostReplies += 1
     }
 
+    func rejectNext(_ message: String) {
+        nextRejection = message
+    }
+
     func receive(_ write: PendingWrite) throws {
         received.append(write)
+        if let message = nextRejection {
+            nextRejection = nil
+            throw WriteFailure.rejected(message)
+        }
         switch write.action {
         case .insert:
             for id in write.rowIDs where stored[id] == nil { stored[id] = write.table }
@@ -41,7 +50,9 @@ actor FakeServer {
 
 @MainActor
 final class FakeTrainingBackend: TrainingBackend {
+    var userID: String? = "00000000-0000-0000-0000-000000000001"
     var data: TrainingData
+    var sessionDetails: [String: SessionDetail] = [:]
     var loadError: (any Error)?
     var online = true
     let server = FakeServer()
@@ -52,18 +63,24 @@ final class FakeTrainingBackend: TrainingBackend {
 
     func load(today: LocalDate) async throws -> TrainingData {
         if let loadError { throw loadError }
-        return data
+        var copy = data
+        copy.userID = userID
+        return copy
     }
 
     func loadSession(_ session: SessionRecord) async throws -> SessionDetail {
         guard online else { throw SupabaseError.transport("The Internet connection appears to be offline.") }
+        if var stored = sessionDetails[session.id] {
+            stored.session = session
+            return stored
+        }
         return SessionDetail(session: session)
     }
 
-    func writer() async throws -> @Sendable (PendingWrite) async throws -> Void {
+    func writer() async throws -> TrainingWriter {
         guard online else { throw SupabaseError.transport("The Internet connection appears to be offline.") }
         let server = self.server
-        return { try await server.receive($0) }
+        return TrainingWriter(userID: userID) { try await server.receive($0) }
     }
 }
 
@@ -84,13 +101,22 @@ final class FakeRestAlerts: RestAlerts {
 /// A store with no file, a fixed clock, numbered ids and no background flush,
 /// so a test decides when writes leave the queue.
 @MainActor
-func makeTrainingStore(_ backend: FakeTrainingBackend, clock: Box<Date> = Box(TrainingFixture.now)) -> TrainingStore {
+func makeTrainingStore(
+    _ backend: FakeTrainingBackend,
+    clock: Box<Date> = Box(TrainingFixture.now),
+    timeZone: Box<TimeZone> = Box(TestData.utc),
+    outbox: Outbox? = Outbox(fileURL: nil),
+    storageDirectory: URL? = nil,
+    snapshotURL: URL? = nil
+) -> TrainingStore {
     let counter = Box(0)
     return TrainingStore(
         backend: backend,
-        outbox: Outbox(fileURL: nil),
+        outbox: outbox,
+        storageDirectory: storageDirectory,
+        snapshotURL: snapshotURL,
         now: { clock.value },
-        timeZone: TestData.utc,
+        timeZone: { timeZone.value },
         newID: {
             counter.value += 1
             return String(format: "00000000-0000-4000-8000-%012ld", counter.value)

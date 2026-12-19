@@ -42,7 +42,9 @@ rack** it is a quiet reading room for the plan, trends and the coach's writing.
 
 There are five tabs: Today, Log, Block, Progress and Coach, so the iPhone never
 adds a More tab. The three web tabs share one web view, which moves into
-whichever web tab is on screen. Picking a web tab presses that section's button
+whichever web tab is on screen (and stays parked off-tab when Today or Log is
+visible). Injected CSS hides the web app's own bottom tab bar inside the web
+tabs without modifying `app/`. Picking a web tab presses that section's button
 in the web app's own nav, because the web app has no routes. Settings is in the
 ⋯ menu and opens in the Coach tab.
 
@@ -61,10 +63,12 @@ on target" links to Progress. Before a session, the bottom accessory reads
 "Start Upper A".
 
 **Log** has one focused exercise card. Tapping the next set row logs it at the
-target and starts rest using `restForSlot`. A long press opens the inline
-stepper in that row. The stepper steps the load by `incrementFor` and the reps
-by one, with no sheet and no keyboard. Finished exercises collapse to one line.
-The Finish sheet is filled in from the HealthKit workout.
+target and starts rest using `restForSlot`. Tapping another row or long-pressing
+opens the inline stepper in that row, where load steps by `incrementFor`, reps
+step by one, and a set can be marked partial, with no sheet and no keyboard.
+Exercises can be skipped (deleting logged sets after confirmation) and unskipped.
+Finished exercises collapse to one line. The Finish sheet matches Apple Watch
+workouts from that session's day and asks for confirmation when ambiguous.
 
 ## Three moments
 
@@ -158,20 +162,27 @@ Today and Log read the same rows as `loadFromServer` in store.js, over PostgREST
 with the session borrowed from the web view. `TrainingStore` holds them, along
 with the open session, and is the only thing that writes.
 
-Every write is laid over the local rows first, as `mirror` does in store.js, and
-then queued in `Outbox`, a JSON file in Application Support. Ids are made on the
-phone before anything is sent. Retrying a write sends the same id, so a reply
-lost after an insert landed can't make a second set. A duplicate key on a
-resend counts as success once the ids are found on the server. The outbox
-flushes:
+Every write is persisted durably in `Outbox` (a per-user JSON file in
+Application Support, stamped with the owner's `userID`) before updating local
+rows or offering Undo; multi-row starts are written in one atomic batch. A
+per-user cached snapshot of Today and the open session is restored on an offline
+cold start before any network call. Ids are made on the phone before anything is
+sent. Retrying a write sends the same id, so a reply lost after an insert landed
+can't make a second set. A duplicate key on a resend counts as success once the
+ids are found on the server. The outbox flushes:
 
 - after each write,
 - when the network comes back,
 - when the app comes to the foreground.
 
 Errors are classified as `classifyError` does in store.js. A network or token
-failure stops the flush so that order is kept. A rejected write is marked failed
-and stays on the phone, while the writes behind it still go.
+failure stops the flush so that order is kept; expired tokens refresh natively
+(single-flight) and write back to localStorage. A rejected write is marked
+failed and stays on the phone, holding dependent writes in the same session
+(child writes behind a rejected parent insert or set delete, and Finish behind
+any rejected write for that session) until the owner retries or discards it from
+the Not saved review sheet. Writes owned by another account are never replayed
+or flushed.
 
 Undo takes back a write that has not been sent. Once a write is sent, undo
 queues the compensating write: a delete for a new set, or the old values for a

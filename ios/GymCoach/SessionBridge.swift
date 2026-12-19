@@ -34,6 +34,8 @@ final class SessionBridge {
     private let refreshTimeout: Duration
     private let pollInterval: Duration
     private let sleep: @MainActor (Duration) async throws -> Void
+    private let refreshTransport: (any HTTPTransport)?
+    private var refreshTask: Task<SessionToken, any Error>?
 
     init(
         host: any WebSessionHost,
@@ -41,7 +43,8 @@ final class SessionBridge {
         now: @escaping @Sendable () -> Date = { Date() },
         refreshTimeout: Duration = .seconds(20),
         pollInterval: Duration = .milliseconds(500),
-        sleep: @escaping @MainActor (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+        sleep: @escaping @MainActor (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+        refreshTransport: (any HTTPTransport)? = nil
     ) {
         self.host = host
         self.config = config
@@ -49,14 +52,21 @@ final class SessionBridge {
         self.refreshTimeout = refreshTimeout
         self.pollInterval = pollInterval
         self.sleep = sleep
+        self.refreshTransport = refreshTransport
     }
 
-    /// supabase-js refreshes an expiring session by itself while the page is
-    /// open, so an expired one is waited on, never forced by reloading the
-    /// page: a reload would drop whatever the owner has typed into it.
+    /// Reads the current session from the web view's localStorage. When the
+    /// access token is expired or about to lapse and a refresh transport is
+    /// configured, refreshes natively (single-flight) and writes the updated
+    /// session back to localStorage so a long workout never stalls on an
+    /// off-screen web view.
     func currentToken() async throws -> SessionToken {
         guard let stored = try await storedToken() else { throw SessionBridgeError.signedOut }
         if isUsable(stored) { return stored }
+
+        if let refreshTransport, let refreshToken = stored.refreshToken, !refreshToken.isEmpty {
+            return try await refreshNatively(refreshToken: refreshToken, transport: refreshTransport)
+        }
 
         var waited: Duration = .zero
         while waited < refreshTimeout {
@@ -66,6 +76,31 @@ final class SessionBridge {
             if isUsable(token) { return token }
         }
         throw SessionBridgeError.sessionExpired
+    }
+
+    private func refreshNatively(refreshToken: String, transport: any HTTPTransport) async throws -> SessionToken {
+        if let existing = refreshTask {
+            return try await existing.value
+        }
+        let config = self.config
+        let now = self.now
+        let task = Task<SessionToken, any Error> {
+            do {
+                let refreshed = try await SupabaseAuth.refreshSession(
+                    config: config,
+                    refreshToken: refreshToken,
+                    transport: transport,
+                    now: now()
+                )
+                _ = try? await host.evaluateString(config.writeSessionJavaScript(refreshed.rawJSON))
+                return refreshed.token
+            } catch SupabaseError.unauthorized(_) {
+                throw SessionBridgeError.sessionExpired
+            }
+        }
+        refreshTask = task
+        defer { refreshTask = nil }
+        return try await task.value
     }
 
     private func storedToken() async throws -> SessionToken? {

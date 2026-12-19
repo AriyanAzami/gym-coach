@@ -45,6 +45,16 @@ protocol HealthSource: Sendable {
     func bodyMass(from start: Date, to end: Date) async throws -> [BodyMassReading]
     /// The most recent strength workout that ends at or after `since`.
     func latestStrengthWorkout(since: Date) async throws -> StrengthWorkout?
+    /// Strength workouts overlapping `[start, end]`, newest first.
+    func strengthWorkouts(from start: Date, to end: Date) async throws -> [StrengthWorkout]
+}
+
+extension HealthSource {
+    func strengthWorkouts(from start: Date, to end: Date) async throws -> [StrengthWorkout] {
+        guard let latest = try await latestStrengthWorkout(since: start),
+              latest.start <= end else { return [] }
+        return [latest]
+    }
 }
 
 /// HKHealthStore is documented as safe to use from any thread, and it and the
@@ -89,10 +99,7 @@ final class HealthKitSource: HealthSource, @unchecked Sendable {
     }
 
     func latestStrengthWorkout(since: Date) async throws -> StrengthWorkout? {
-        let strength = NSCompoundPredicate(orPredicateWithSubpredicates: [
-            HKQuery.predicateForWorkouts(with: .traditionalStrengthTraining),
-            HKQuery.predicateForWorkouts(with: .functionalStrengthTraining),
-        ])
+        let strength = Self.strengthPredicate
         let recent = HKQuery.predicateForSamples(withStart: since, end: nil, options: [])
         let descriptor = HKSampleQueryDescriptor(
             predicates: [.workout(NSCompoundPredicate(andPredicateWithSubpredicates: [recent, strength]))],
@@ -100,7 +107,34 @@ final class HealthKitSource: HealthSource, @unchecked Sendable {
             limit: 1
         )
         guard let workout = try await descriptor.result(for: store).first else { return nil }
+        return try await buildWorkout(workout)
+    }
 
+    func strengthWorkouts(from start: Date, to end: Date) async throws -> [StrengthWorkout] {
+        let strength = Self.strengthPredicate
+        let window = HKQuery.predicateForSamples(withStart: start, end: end, options: [])
+        let descriptor = HKSampleQueryDescriptor(
+            predicates: [.workout(NSCompoundPredicate(andPredicateWithSubpredicates: [window, strength]))],
+            sortDescriptors: [SortDescriptor(\.endDate, order: .reverse)],
+            limit: 10
+        )
+        let workouts = try await descriptor.result(for: store)
+        var built: [StrengthWorkout] = []
+        built.reserveCapacity(workouts.count)
+        for workout in workouts {
+            built.append(try await buildWorkout(workout))
+        }
+        return built
+    }
+
+    private static var strengthPredicate: NSPredicate {
+        NSCompoundPredicate(orPredicateWithSubpredicates: [
+            HKQuery.predicateForWorkouts(with: .traditionalStrengthTraining),
+            HKQuery.predicateForWorkouts(with: .functionalStrengthTraining),
+        ])
+    }
+
+    private func buildWorkout(_ workout: HKWorkout) async throws -> StrengthWorkout {
         let kcal = HKUnit.kilocalorie()
         let active = workout.statistics(for: HKQuantityType(.activeEnergyBurned))?.sumQuantity()?.doubleValue(for: kcal)
         let basal = workout.statistics(for: HKQuantityType(.basalEnergyBurned))?.sumQuantity()?.doubleValue(for: kcal)

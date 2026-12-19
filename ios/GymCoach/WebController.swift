@@ -28,6 +28,28 @@ enum LinkPolicy: Equatable {
 @MainActor
 @Observable
 final class WebController {
+    /// CSS injected into the web app so the native tab bar is the only navigation
+    /// chrome inside the web tabs, without modifying `app/`.
+    nonisolated static let hideNavCSS = """
+    #tabbar, .tabbar { display: none !important; }
+    body { --bar-bottom: env(safe-area-inset-bottom) !important; }
+    """
+
+    nonisolated static var hideNavScript: String {
+        let escaped = hideNavCSS
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "`", with: "\\`")
+        return """
+        (function () {
+          if (document.getElementById('native-hide-nav')) return;
+          var style = document.createElement('style');
+          style.id = 'native-hide-nav';
+          style.textContent = `\(escaped)`;
+          (document.head || document.documentElement).appendChild(style);
+        })();
+        """
+    }
+
     let webView: WKWebView
     private(set) var loadError: String? = nil
 
@@ -40,6 +62,9 @@ final class WebController {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .default()
         configuration.allowsInlineMediaPlayback = true
+        configuration.userContentController.addUserScript(
+            WKUserScript(source: Self.hideNavScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
+        )
 
         let webView = WKWebView(frame: .zero, configuration: configuration)
         webView.allowsBackForwardNavigationGestures = true
@@ -186,11 +211,29 @@ struct WebView: UIViewRepresentable {
     }
 }
 
+/// Keeps the shared web view attached to the window while a native tab (Today or
+/// Log) is on screen, so WebKit keeps its page and session state alive.
+struct WebParkingView: UIViewRepresentable {
+    let controller: WebController
+    let active: Bool
+
+    func makeUIView(context: Context) -> WebHostView {
+        WebHostView(webView: controller.webView, adoptsWhenInWindow: active)
+    }
+
+    func updateUIView(_ uiView: WebHostView, context: Context) {
+        uiView.adoptsWhenInWindow = active
+        if active { uiView.adopt() }
+    }
+}
+
 final class WebHostView: UIView {
     private let webView: WKWebView
+    var adoptsWhenInWindow: Bool
 
-    init(webView: WKWebView) {
+    init(webView: WKWebView, adoptsWhenInWindow: Bool = true) {
         self.webView = webView
+        self.adoptsWhenInWindow = adoptsWhenInWindow
         super.init(frame: .zero)
     }
 
@@ -198,11 +241,11 @@ final class WebHostView: UIView {
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        adopt()
+        if adoptsWhenInWindow { adopt() }
     }
 
     func adopt() {
-        guard window != nil, webView.superview !== self else { return }
+        guard adoptsWhenInWindow, window != nil, webView.superview !== self else { return }
         webView.removeFromSuperview()
         webView.frame = bounds
         webView.autoresizingMask = [.flexibleWidth, .flexibleHeight]

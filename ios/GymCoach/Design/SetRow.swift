@@ -11,6 +11,13 @@ struct SetDraft: Equatable, Sendable {
 
     var load: Double?
     var reps: Int
+    var partial: Bool
+
+    init(load: Double?, reps: Int, partial: Bool = false) {
+        self.load = load
+        self.reps = reps
+        self.partial = partial
+    }
 
     mutating func stepLoad(_ direction: Direction, by step: Double) {
         guard step > 0 else { return }
@@ -33,15 +40,20 @@ struct SetDraft: Equatable, Sendable {
     }
 }
 
-/// One set. A tap logs it at the target; a long press opens a stepper in place,
-/// with no sheet and no keyboard. The numbers stay on the opaque row and only
-/// the controls around them are glass. On a logged set the stepper corrects it,
-/// and `onLog` receives the corrected values.
+/// One set. Tapping the next set logs it at the target; tapping any other row
+/// or long-pressing opens the inline stepper in place, with no sheet and no
+/// keyboard. The numbers stay on the opaque row and only the controls around
+/// them are glass.
 struct SetRow: View {
-    enum Status: Equatable {
+    enum Status: Equatable, Sendable {
         case upcoming
         case next
         case logged
+    }
+
+    enum TapAction: Equatable, Sendable {
+        case log
+        case adjust
     }
 
     let number: Int
@@ -56,6 +68,26 @@ struct SetRow: View {
     @State private var steps = 0
     @Namespace private var glass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    nonisolated static func tapAction(for status: Status) -> TapAction {
+        status == .next ? .log : .adjust
+    }
+
+    nonisolated static func accessibilityDescription(number: Int, target: SetDraft, unit: WeightUnit, status: Status) -> String {
+        var parts = [
+            "Set \(number)",
+            MetricText.spoken(target.load, unit: unit.rawValue),
+            "\(target.reps) reps",
+        ]
+        if target.partial { parts.append("partial") }
+        switch status {
+        case .logged: parts.append("Logged")
+        case .next: parts.append("Next")
+        case .upcoming: parts.append("Upcoming")
+        }
+        return parts.joined(separator: ", ")
+    }
 
     var body: some View {
         GlassEffectContainer(spacing: Space.s) {
@@ -73,34 +105,65 @@ struct SetRow: View {
     }
 
     private var summary: some View {
-        HStack(spacing: Space.s) {
-            Text(number, format: .number)
-                .numeral(.caption)
-                .foregroundStyle(Palette.muted)
-                .frame(minWidth: Space.l, alignment: .leading)
-            loadAndReps(target)
-            Spacer(minLength: Space.xs)
-            statusMark
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: Space.s) {
+                Text(number, format: .number)
+                    .numeral(.caption)
+                    .foregroundStyle(Palette.muted)
+                    .frame(minWidth: Space.l, alignment: .leading)
+                loadAndReps(target)
+                if target.partial { partialBadge }
+                Spacer(minLength: Space.xs)
+                statusMark
+            }
+            VStack(alignment: .leading, spacing: Space.xs) {
+                HStack(spacing: Space.s) {
+                    Text("Set \(number)")
+                        .font(.footnote.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(Palette.muted)
+                    if target.partial { partialBadge }
+                    Spacer(minLength: Space.xs)
+                    statusMark
+                }
+                loadAndReps(target)
+            }
+            .padding(.vertical, Space.xs)
         }
         .frame(minHeight: Hit.minimum)
         .contentShape(.rect)
-        .onTapGesture { if status != .logged { log(target) } }
-        .onLongPressGesture(minimumDuration: 0.4) { open() }
+        .onTapGesture { handlePrimaryAction() }
+        .onLongPressGesture(minimumDuration: 0.55) { open() }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Set \(number), \(MetricText.spoken(target.load, unit: unit.rawValue)), \(target.reps) reps")
-        .accessibilityValue(status == .logged ? "Logged" : "Not logged")
+        .accessibilityLabel(Self.accessibilityDescription(number: number, target: target, unit: unit, status: status))
+        .accessibilityHint(status == .next ? "Logs this set" : "Opens the stepper to adjust this set")
         .accessibilityAddTraits(.isButton)
-        .accessibilityAction { if status != .logged { log(target) } }
+        .accessibilityAction { handlePrimaryAction() }
         .accessibilityAction(named: "Adjust") { open() }
     }
 
+    private var partialBadge: some View {
+        Text("PARTIAL")
+            .font(.caption2.weight(.bold))
+            .tracking(0.6)
+            .foregroundStyle(Palette.warnText)
+            .padding(.horizontal, Space.xs)
+            .padding(.vertical, Space.xxs)
+            .background(Palette.warn.opacity(0.16), in: .capsule)
+    }
+
     private func loadAndReps(_ value: SetDraft) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: Space.xs) {
-            MetricText(value.load, unit: unit)
-            Text("×")
-                .font(.body)
-                .foregroundStyle(Palette.muted)
-            MetricText(Double(value.reps))
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline, spacing: Space.xs) {
+                MetricText(value.load, unit: unit)
+                Text("×")
+                    .font(.body)
+                    .foregroundStyle(Palette.muted)
+                MetricText(Double(value.reps))
+            }
+            VStack(alignment: .leading, spacing: Space.xxs) {
+                MetricText(value.load, unit: unit)
+                MetricText(Double(value.reps), unit: "reps")
+            }
         }
     }
 
@@ -123,36 +186,101 @@ struct SetRow: View {
 
     private func editor(_ value: SetDraft) -> some View {
         VStack(spacing: Space.xs) {
-            HStack(spacing: Space.s) {
-                stepButton("minus", label: "Less weight") { draft?.stepLoad(.down, by: loadStep) }
-                MetricText(value.load, unit: unit).frame(maxWidth: .infinity)
-                stepButton("plus", label: "More weight") { draft?.stepLoad(.up, by: loadStep) }
+            stepperRow(
+                minusLabel: "Less weight",
+                plusLabel: "More weight",
+                onMinus: { draft?.stepLoad(.down, by: loadStep) },
+                onPlus: { draft?.stepLoad(.up, by: loadStep) }
+            ) {
+                MetricText(value.load, unit: unit)
             }
-            HStack(spacing: Space.s) {
-                stepButton("minus", label: "Fewer reps") { draft?.stepReps(.down) }
-                MetricText(Double(value.reps), unit: "reps").frame(maxWidth: .infinity)
-                stepButton("plus", label: "More reps") { draft?.stepReps(.up) }
+            stepperRow(
+                minusLabel: "Fewer reps",
+                plusLabel: "More reps",
+                onMinus: { draft?.stepReps(.down) },
+                onPlus: { draft?.stepReps(.up) }
+            ) {
+                MetricText(Double(value.reps), unit: "reps")
             }
-            HStack(spacing: Space.s) {
-                Button("Cancel") { close() }
-                    .buttonStyle(.plain)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Palette.muted)
-                    .frame(minWidth: Hit.minimum, minHeight: Hit.minimum)
-                Spacer()
-                Button { confirm() } label: {
-                    Label(status == .logged ? "Save" : "Log", systemImage: "checkmark")
-                        .font(.headline)
-                        .foregroundStyle(Palette.accentInk)
-                        .padding(.horizontal, Space.l)
-                        .frame(minHeight: Hit.minimum)
-                        .contentShape(.capsule)
+            Button {
+                draft?.partial.toggle()
+                steps += 1
+            } label: {
+                HStack(spacing: Space.xs) {
+                    Image(systemName: value.partial ? "checkmark.square.fill" : "square")
+                        .foregroundStyle(value.partial ? Palette.warnText : Palette.muted)
+                    Text("Partial set")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Palette.ink)
+                    Spacer(minLength: 0)
                 }
-                .buttonStyle(.plain)
-                .glassChrome(Capsule(), tint: Palette.accent, morph: morph("confirm"))
+                .padding(.horizontal, Space.xs)
+                .frame(minHeight: Hit.minimum)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Partial set")
+            .accessibilityValue(value.partial ? "On" : "Off")
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: Space.s) {
+                    cancelButton
+                    Spacer()
+                    confirmButton
+                }
+                VStack(spacing: Space.xs) {
+                    confirmButton.frame(maxWidth: .infinity)
+                    cancelButton.frame(maxWidth: .infinity)
+                }
             }
         }
         .padding(.vertical, Space.xs)
+    }
+
+    @ViewBuilder
+    private func stepperRow<Content: View>(
+        minusLabel: String,
+        plusLabel: String,
+        onMinus: @escaping () -> Void,
+        onPlus: @escaping () -> Void,
+        @ViewBuilder metric: () -> Content
+    ) -> some View {
+        if dynamicTypeSize.isAccessibilitySize {
+            VStack(spacing: Space.xs) {
+                metric()
+                HStack(spacing: Space.s) {
+                    stepButton("minus", label: minusLabel, action: onMinus)
+                    Spacer()
+                    stepButton("plus", label: plusLabel, action: onPlus)
+                }
+            }
+        } else {
+            HStack(spacing: Space.s) {
+                stepButton("minus", label: minusLabel, action: onMinus)
+                metric().frame(maxWidth: .infinity)
+                stepButton("plus", label: plusLabel, action: onPlus)
+            }
+        }
+    }
+
+    private var cancelButton: some View {
+        Button("Cancel") { close() }
+            .buttonStyle(.plain)
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(Palette.muted)
+            .frame(minWidth: Hit.minimum, minHeight: Hit.minimum)
+    }
+
+    private var confirmButton: some View {
+        Button { confirm() } label: {
+            Label(status == .logged ? "Save" : "Log", systemImage: "checkmark")
+                .font(.headline)
+                .foregroundStyle(Palette.accentInk)
+                .padding(.horizontal, Space.l)
+                .frame(minHeight: Hit.minimum)
+                .contentShape(.capsule)
+        }
+        .buttonStyle(.plain)
+        .glassChrome(Capsule(), tint: Palette.accent, morph: morph("confirm"))
     }
 
     private func stepButton(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
@@ -178,6 +306,13 @@ struct SetRow: View {
 
     private func morph(_ id: String) -> GlassMorph {
         GlassMorph(id: id, namespace: glass)
+    }
+
+    private func handlePrimaryAction() {
+        switch Self.tapAction(for: status) {
+        case .log: log(target)
+        case .adjust: open()
+        }
     }
 
     private func log(_ value: SetDraft) {

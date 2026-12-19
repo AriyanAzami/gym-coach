@@ -108,6 +108,8 @@ struct FinishForm: Identifiable, Equatable {
     var pain = "none"
     var notes = ""
     var source = Source.none
+    /// Candidate Watch workouts when auto-matching is ambiguous; the lifter picks one.
+    var healthCandidates: [StrengthWorkout] = []
 
     init(session: SessionRecord) {
         id = session.id
@@ -134,6 +136,11 @@ struct FinishForm: Identifiable, Equatable {
         put(summary.effort1to10, in: &effort)
         if let text = WorkoutPrefill.zonesText(summary.zoneMinutes) { zones = text }
         source = .health
+        healthCandidates = []
+    }
+
+    mutating func selectCandidate(_ workout: StrengthWorkout) {
+        fill(from: workout.summary)
     }
 
     /// What the database checks would reject, in words.
@@ -197,15 +204,22 @@ final class LogModel {
     private(set) var exercisesDoneCount = 0
     private(set) var undoCount = 0
 
+    private static let lateRestFeedbackWindow: TimeInterval = 15
+
     private let alerts: any RestAlerts
     private let health: (any HealthSource)?
     @ObservationIgnored private var restTask: Task<Void, Never>?
+    @ObservationIgnored private var inFlightSetKeys: Set<String> = []
     @ObservationIgnored private var cache: (revision: Int, exercises: [LogExercise])?
 
     init(store: TrainingStore, alerts: any RestAlerts, health: (any HealthSource)?) {
         self.store = store
         self.alerts = alerts
         self.health = health
+    }
+
+    var isSessionOpen: Bool {
+        store.detail?.session.isOpen == true
     }
 
     var content: LogContent {
@@ -243,8 +257,8 @@ final class LogModel {
     }
 
     var pill: SessionPill? {
-        guard store.detail != nil else { return nil }
-        if let rest { return SessionPill(title: "\(rest.exerciseName) · resting", restEndsAt: rest.endsAt) }
+        guard let detail = store.detail, detail.session.isOpen else { return nil }
+        if let rest { return SessionPill(title: rest.exerciseName, restEndsAt: rest.endsAt) }
         if let focused {
             let next = min(focused.loggedCount + 1, max(focused.targetSets, 1))
             return SessionPill(title: "\(focused.name) · set \(next) of \(focused.targetSets)", restEndsAt: nil)
@@ -255,6 +269,7 @@ final class LogModel {
     /// Opens today's session when Log is shown without one.
     func appear() async {
         if store.data == nil { await store.load() }
+        syncRest()
         guard store.detail == nil,
               let open = store.data?.sessions.first(where: { $0.date == store.today && $0.isOpen }) else { return }
         await store.open(open.id)
@@ -268,24 +283,71 @@ final class LogModel {
     /// One set, logged at whatever the row shows. A set already logged is
     /// corrected in place, as Edit sets does on the web.
     func log(_ draft: SetDraft, setNumber: Int, in sessionExerciseID: String) async {
-        guard let detail = store.detail,
-              let row = detail.exercises.first(where: { $0.id == sessionExerciseID }),
+        guard let detail = store.detail else { return }
+        guard detail.session.isOpen else {
+            problem = "This session is already finished."
+            return
+        }
+        guard let row = detail.exercises.first(where: { $0.id == sessionExerciseID }),
               let before = exercises.first(where: { $0.id == sessionExerciseID }) else { return }
+        let key = "\(sessionExerciseID)|\(setNumber)"
+        guard !inFlightSetKeys.contains(key) else { return }
+        inFlightSetKeys.insert(key)
+        defer { inFlightSetKeys.remove(key) }
+
         problem = nil
         let existing = detail.sets(of: row.id).first { $0.setNo == setNumber }
         let queuedAt = store.now()
+        let ownerUserID = store.currentUserID
         let write: PendingWrite
-        let revert: PendingWrite
+        var revert: PendingWrite
         do {
+            let draftWrite: PendingWrite
             if let existing {
-                write = try .update("sets", id: existing.id, SetUpdate(weight: draft.load, unit: before.unit, reps: draft.reps), queuedAt: queuedAt)
-                revert = try .update("sets", id: existing.id, SetUpdate(restoring: existing), queuedAt: queuedAt)
+                draftWrite = try .update(
+                    "sets",
+                    id: existing.id,
+                    SetUpdate(weight: draft.load, unit: before.unit, reps: draft.reps, partial: draft.partial),
+                    queuedAt: queuedAt,
+                    ownerUserID: ownerUserID,
+                    groupID: detail.session.id
+                )
+                revert = try .update(
+                    "sets",
+                    id: existing.id,
+                    SetUpdate(restoring: existing),
+                    queuedAt: queuedAt,
+                    ownerUserID: ownerUserID,
+                    groupID: detail.session.id
+                )
             } else {
-                let insert = SetInsert(id: store.newID(), sessionExerciseID: row.id, setNo: setNumber,
-                                       weight: draft.load, unit: before.unit, reps: draft.reps)
-                write = try .insert(into: "sets", [insert], queuedAt: queuedAt)
-                revert = .delete(from: "sets", id: insert.id, queuedAt: queuedAt)
+                let insert = SetInsert(
+                    id: store.newID(),
+                    sessionExerciseID: row.id,
+                    setNo: setNumber,
+                    weight: draft.load,
+                    unit: before.unit,
+                    reps: draft.reps,
+                    partial: draft.partial
+                )
+                draftWrite = try .insert(
+                    into: "sets",
+                    [insert],
+                    queuedAt: queuedAt,
+                    ownerUserID: ownerUserID,
+                    groupID: detail.session.id
+                )
+                revert = .delete(
+                    from: "sets",
+                    id: insert.id,
+                    queuedAt: queuedAt,
+                    ownerUserID: ownerUserID,
+                    groupID: detail.session.id,
+                    blocksGroup: true
+                )
             }
+            write = try await store.enqueue(draftWrite)
+            if revert.ownerUserID == nil { revert.ownerUserID = write.ownerUserID }
         } catch {
             problem = ErrorText.message(for: error)
             return
@@ -311,8 +373,70 @@ final class LogModel {
         let message = existing == nil ? "Set \(setNumber) logged" : "Set \(setNumber) changed"
         undo = UndoAction(id: write.qid, message: message, write: write, revert: revert,
                           sessionExerciseID: row.id, startedRest: startedRest)
+        store.flushSoon()
+    }
 
-        await store.enqueue(write)
+    /// Marks an exercise as skipped (`deviation_note = "skipped"`) and deletes
+    /// any sets already logged for it, matching `skip-exercise` on the web.
+    func skipExercise(_ sessionExerciseID: String) async {
+        guard let detail = store.detail, detail.session.isOpen,
+              let row = detail.exercises.first(where: { $0.id == sessionExerciseID }),
+              !row.isSkipped else { return }
+        problem = nil
+        let queuedAt = store.now()
+        var writes: [PendingWrite] = detail.sets(of: row.id).map { set in
+            .delete(
+                from: "sets",
+                id: set.id,
+                queuedAt: queuedAt,
+                groupID: detail.session.id,
+                blocksGroup: true
+            )
+        }
+        do {
+            let skipWrite = try PendingWrite.update(
+                "session_exercises",
+                id: row.id,
+                SessionExerciseDeviation(deviationNote: SessionExerciseRecord.skippedNote),
+                queuedAt: queuedAt,
+                groupID: detail.session.id
+            )
+            writes.append(skipWrite)
+            try await store.enqueue(writes)
+        } catch {
+            problem = ErrorText.message(for: error)
+            return
+        }
+        for write in writes { store.apply(write) }
+        nextTimes[row.id] = nil
+        if selectedExerciseID == row.id { selectedExerciseID = nil }
+        if allFinished, rest != nil { skipRest() }
+        undo = nil
+        store.flushSoon()
+    }
+
+    /// Clears `deviation_note` on a skipped exercise, matching `unskip-exercise` on the web.
+    func unskipExercise(_ sessionExerciseID: String) async {
+        guard let detail = store.detail, detail.session.isOpen,
+              let row = detail.exercises.first(where: { $0.id == sessionExerciseID }),
+              row.isSkipped else { return }
+        problem = nil
+        let write: PendingWrite
+        do {
+            write = try .update(
+                "session_exercises",
+                id: row.id,
+                SessionExerciseDeviation(deviationNote: nil),
+                queuedAt: store.now(),
+                groupID: detail.session.id
+            )
+            try await store.enqueue(write)
+        } catch {
+            problem = ErrorText.message(for: error)
+            return
+        }
+        store.apply(write)
+        selectedExerciseID = row.id
         store.flushSoon()
     }
 
@@ -320,6 +444,20 @@ final class LogModel {
     /// compensating write goes through the outbox after it.
     func undoLast() async {
         guard let undo else { return }
+        guard let detail = store.detail, detail.session.isOpen else {
+            self.undo = nil
+            problem = "This session is already finished."
+            return
+        }
+        let withdrawn = await store.withdraw(undo.write)
+        if !withdrawn {
+            do {
+                try await store.enqueue(undo.revert)
+            } catch {
+                problem = ErrorText.message(for: error)
+                return
+            }
+        }
         self.undo = nil
         undoCount += 1
         store.apply(undo.revert)
@@ -329,9 +467,7 @@ final class LogModel {
         } else {
             nextTimes[undo.sessionExerciseID] = nil
         }
-        if await store.withdraw(undo.write) { return }
-        await store.enqueue(undo.revert)
-        store.flushSoon()
+        if !withdrawn { store.flushSoon() }
     }
 
     func dismissUndo(_ id: UUID) {
@@ -345,23 +481,46 @@ final class LogModel {
         alerts.restCancelled()
     }
 
+    /// Reconciles the running rest timer against `endsAt`, e.g. when returning
+    /// from the Lock Screen or when the in-app clock reaches zero.
+    func syncRest() {
+        guard let rest else { return }
+        let remaining = rest.endsAt.timeIntervalSince(store.now())
+        if remaining <= 0 {
+            restEnded(endedAt: rest.endsAt)
+        } else {
+            scheduleRestTask(for: rest.endsAt)
+        }
+    }
+
     private func startRest(seconds: Int, after name: String) {
         restTask?.cancel()
         let endsAt = store.now().addingTimeInterval(TimeInterval(seconds))
         rest = RestState(endsAt: endsAt, seconds: seconds, exerciseName: name)
         let next = focused?.name
         alerts.restStarted(endsAt: endsAt, title: "Rest over", body: next.map { "Next: \($0)" } ?? name)
+        scheduleRestTask(for: endsAt)
+    }
+
+    private func scheduleRestTask(for endsAt: Date) {
+        restTask?.cancel()
+        let remaining = max(0, endsAt.timeIntervalSince(store.now()))
         restTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(seconds))
+            if remaining > 0 {
+                try? await Task.sleep(for: .seconds(remaining))
+            }
             guard !Task.isCancelled else { return }
-            self?.restEnded()
+            self?.syncRest()
         }
     }
 
-    private func restEnded() {
+    private func restEnded(endedAt: Date) {
         rest = nil
         restTask = nil
-        restFinishedCount += 1
+        if store.now().timeIntervalSince(endedAt) < Self.lateRestFeedbackWindow {
+            restFinishedCount += 1
+        }
+        alerts.restCancelled()
     }
 
     private func nextTime(for sessionExerciseID: String) -> NextTimeNote? {
@@ -380,15 +539,22 @@ final class LogModel {
     }
 
     func beginFinish() async {
-        guard let detail = store.detail else { return }
+        guard let detail = store.detail, detail.session.isOpen else { return }
         finishProblem = nil
         var form = FinishForm(session: detail.session)
         if let health, health.isAvailable {
             do {
                 try await health.requestAuthorization()
-                let since = detail.session.date.startOfDay(in: store.timeZone)
-                if let workout = try await health.latestStrengthWorkout(since: since) {
+                let dayStart = detail.session.date.startOfDay(in: store.timeZone)
+                let dayEnd = detail.session.date.adding(days: 1).startOfDay(in: store.timeZone).addingTimeInterval(3 * 3600)
+                let workouts = try await health.strengthWorkouts(from: dayStart, to: dayEnd)
+                switch WorkoutMatch.match(session: detail.session, workouts: workouts, now: store.now(), timeZone: store.timeZone) {
+                case .matched(let workout):
                     form.fill(from: workout.summary)
+                case .ambiguous(let candidates):
+                    form.healthCandidates = candidates
+                case .none:
+                    break
                 }
             } catch {
                 form.source = .none
@@ -408,7 +574,8 @@ final class LogModel {
     /// numbers, and the rotation moved on. True when the sheet can close.
     @discardableResult
     func finish(_ form: FinishForm) async -> Bool {
-        guard let detail = store.detail, detail.session.id == form.id, let engine = store.engine else { return false }
+        guard let detail = store.detail, detail.session.id == form.id, detail.session.isOpen,
+              let engine = store.engine else { return false }
         if let problem = form.problem {
             finishProblem = problem
             return false
@@ -417,8 +584,15 @@ final class LogModel {
         let status: String
         do {
             status = try SessionOutcome.status(of: detail, slots: store.data?.slots ?? [], rules: store.data?.rules, engine: engine)
-            write = try .update("sessions", id: detail.session.id, form.finish(status: status, existingZones: detail.session.hrZones),
-                                queuedAt: store.now())
+            write = try .update(
+                "sessions",
+                id: detail.session.id,
+                form.finish(status: status, existingZones: detail.session.hrZones),
+                queuedAt: store.now(),
+                groupID: detail.session.id,
+                waitsForGroup: true
+            )
+            try await store.enqueue(write)
         } catch {
             finishProblem = ErrorText.message(for: error)
             return false
@@ -435,8 +609,6 @@ final class LogModel {
         finishForm = nil
         finishProblem = nil
         store.close()
-
-        await store.enqueue(write)
         store.flushSoon(thenReload: true)
         return true
     }
@@ -456,7 +628,7 @@ final class LogModel {
         let next = count > 0 ? (1...count).first { number in !logged.contains { $0.setNo == number } } : nil
         let sets: [LogSet] = count > 0 ? (1...count).map { number in
             if let set = logged.first(where: { $0.setNo == number }) {
-                return LogSet(number: number, draft: SetDraft(load: set.weight, reps: set.reps ?? 0), status: .logged)
+                return LogSet(number: number, draft: SetDraft(load: set.weight, reps: set.reps ?? 0, partial: set.partial), status: .logged)
             }
             return LogSet(number: number, draft: target, status: number == next ? .next : .upcoming)
         } : []

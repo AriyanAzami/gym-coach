@@ -4,6 +4,16 @@ import XCTest
 
 private typealias F = TrainingFixture
 
+private struct StubLogHealthSource: HealthSource {
+    var isAvailable = true
+    let workouts: [StrengthWorkout]
+    func requestAuthorization() async throws {}
+    func preferredWeightUnit() async throws -> WeightUnit { .kg }
+    func bodyMass(from start: Date, to end: Date) async throws -> [BodyMassReading] { [] }
+    func latestStrengthWorkout(since: Date) async throws -> StrengthWorkout? { workouts.first }
+    func strengthWorkouts(from start: Date, to end: Date) async throws -> [StrengthWorkout] { workouts }
+}
+
 final class LogModelTests: XCTestCase {
     @MainActor
     private struct Rig {
@@ -298,5 +308,204 @@ final class LogModelTests: XCTestCase {
         let moved = LiftStateProjection.after(sets: heavier, date: F.today, exerciseID: "ex-bench", previous: previous, repMin: 6)
         XCTAssertEqual(moved?.floorMissCount, 1)
         XCTAssertEqual(moved?.lastWeightDelta, 2.5)
+    }
+
+    @MainActor
+    func testLoggingRefusesToWriteWhenSessionClosedElsewhere() async throws {
+        let rig = try await started()
+        var closedSession = try XCTUnwrap(rig.store.detail?.session)
+        closedSession.status = "done"
+        rig.backend.data.sessions = [closedSession]
+
+        await rig.store.load()
+        XCTAssertFalse(rig.log.isSessionOpen)
+        XCTAssertNil(rig.log.pill)
+
+        await rig.log.log(rig.bench.target, setNumber: 1, in: rig.bench.id)
+        XCTAssertEqual(rig.log.problem, "This session is already finished.")
+        let queued = await rig.store.outbox.count
+        XCTAssertEqual(queued, 0)
+    }
+
+    @MainActor
+    func testLogDoesNotOfferUndoOrMutateStateWhenPersistenceFails() async throws {
+        let blocker = FileManager.default.temporaryDirectory.appending(path: "log-blocker-\(UUID().uuidString)")
+        try Data("not-a-directory".utf8).write(to: blocker)
+        let unwritable = blocker.appending(path: "outbox.json")
+
+        let backend = FakeTrainingBackend()
+        let store = makeTrainingStore(backend, outbox: Outbox(fileURL: unwritable))
+        await store.load()
+        let session = SessionRecord(id: "s-1", date: F.today, blockID: "block-1", dayIndex: 0)
+        let row = SessionExerciseRecord(id: "sx-1", sessionID: "s-1", slotID: "slot-bench", exerciseID: "ex-bench",
+                                        position: 0, targetWeight: 62.5, targetUnit: .kg, targetReps: 6, targetSets: 3)
+        store.begin(SessionDetail(session: session, exercises: [row]))
+        let log = LogModel(store: store, alerts: FakeRestAlerts(), health: nil)
+
+        await log.log(SetDraft(load: 62.5, reps: 6), setNumber: 1, in: "sx-1")
+        XCTAssertNotNil(log.problem)
+        XCTAssertNil(log.undo)
+        XCTAssertEqual(store.detail?.sets, [])
+    }
+
+    @MainActor
+    func testUndoIsOfferedOnlyAfterWriteIsQueued() async throws {
+        let rig = try await started()
+        try await logNext(rig, rig.bench)
+
+        let undo = try XCTUnwrap(rig.log.undo)
+        let queuedBeforeUndo = await rig.store.outbox.contains(undo.write.qid)
+        XCTAssertTrue(queuedBeforeUndo)
+        XCTAssertEqual(undo.revert.blocksGroup, true)
+    }
+
+    @MainActor
+    func testCorrectingAPartialSetPreservesPartialAndSupportsToggling() async throws {
+        let rig = try await started()
+        let benchID = rig.bench.id
+
+        await rig.log.log(SetDraft(load: 62.5, reps: 5, partial: true), setNumber: 1, in: benchID)
+        XCTAssertEqual(rig.bench.sets.first?.draft.partial, true)
+        let firstInsertPending = await rig.store.outbox.all
+        let firstInsert = try XCTUnwrap(firstInsertPending.last?.decodedBody([SetInsert].self)?.first)
+        XCTAssertTrue(firstInsert.partial)
+
+        var corrected = try XCTUnwrap(rig.bench.sets.first?.draft)
+        corrected.reps = 6
+        await rig.log.log(corrected, setNumber: 1, in: benchID)
+        let preservedUpdatePending = await rig.store.outbox.all
+        let preservedUpdate = try XCTUnwrap(preservedUpdatePending.last?.decodedBody(SetUpdate.self))
+        XCTAssertTrue(preservedUpdate.partial)
+        XCTAssertEqual(preservedUpdate.reps, 6)
+
+        corrected.partial = false
+        await rig.log.log(corrected, setNumber: 1, in: benchID)
+        let toggledUpdatePending = await rig.store.outbox.all
+        let toggledUpdate = try XCTUnwrap(toggledUpdatePending.last?.decodedBody(SetUpdate.self))
+        XCTAssertFalse(toggledUpdate.partial)
+    }
+
+    @MainActor
+    func testSkipAndUnskipExerciseWriteDeviationNoteAndDeleteSets() async throws {
+        let rig = try await started()
+        let benchID = rig.bench.id
+        try await logNext(rig, rig.bench)
+        await rig.store.flush()
+        XCTAssertEqual(rig.bench.loggedCount, 1)
+
+        await rig.log.skipExercise(benchID)
+        XCTAssertTrue(rig.bench.isSkipped)
+        XCTAssertTrue(rig.bench.isFinished)
+        XCTAssertEqual(rig.bench.loggedCount, 0)
+        let queuedSkip = await rig.store.outbox.all
+        XCTAssertEqual(queuedSkip.map(\.action), [.delete, .update])
+        XCTAssertEqual(queuedSkip[0].table, "sets")
+        XCTAssertEqual(queuedSkip[1].table, "session_exercises")
+        let skipBody = try XCTUnwrap(queuedSkip[1].decodedBody(SessionExerciseDeviation.self))
+        XCTAssertEqual(skipBody.deviationNote, SessionExerciseRecord.skippedNote)
+
+        await rig.store.flush()
+        await rig.log.unskipExercise(benchID)
+        XCTAssertFalse(rig.bench.isSkipped)
+        let unskipWritePending = await rig.store.outbox.all
+        let unskipWrite = try XCTUnwrap(unskipWritePending.last)
+        let unskipBody = try XCTUnwrap(unskipWrite.decodedBody(SessionExerciseDeviation.self))
+        XCTAssertNil(unskipBody.deviationNote)
+    }
+
+    @MainActor
+    func testRestSyncClearsRestAndCancelsNotificationWhenEndsAtPasses() async throws {
+        let rig = try await started()
+        let seconds = try XCTUnwrap(rig.bench.restSeconds)
+        try await logNext(rig, rig.bench)
+        XCTAssertNotNil(rig.log.rest)
+        XCTAssertEqual(rig.alerts.cancelled, 0)
+
+        rig.clock.value = F.now.addingTimeInterval(TimeInterval(seconds) + 2)
+        rig.log.syncRest()
+        XCTAssertNil(rig.log.rest)
+        XCTAssertEqual(rig.log.restFinishedCount, 1)
+        XCTAssertEqual(rig.alerts.cancelled, 1)
+    }
+
+    @MainActor
+    func testFinishHealthMatchRejectsOtherDaysAndFlagsAmbiguousWorkouts() async throws {
+        let morning = StrengthWorkout(
+            start: TestData.at("2026-03-02T07:00:00Z"),
+            end: TestData.at("2026-03-02T07:45:00Z"),
+            duration: 2700,
+            activeKilocalories: 260,
+            basalKilocalories: 70,
+            heartRates: [],
+            effortScore: 6
+        )
+        let evening = StrengthWorkout(
+            start: TestData.at("2026-03-02T17:25:00Z"),
+            end: TestData.at("2026-03-02T18:15:00Z"),
+            duration: 3000,
+            activeKilocalories: 340,
+            basalKilocalories: 80,
+            heartRates: [],
+            effortScore: 8
+        )
+        let oldSession = SessionRecord(id: "old", date: TestData.day("2026-02-27"), createdAt: "2026-02-27T17:00:00Z")
+        XCTAssertEqual(WorkoutMatch.match(session: oldSession, workouts: [evening], now: F.now, timeZone: TestData.utc), .none)
+
+        let todaySession = SessionRecord(id: "today", date: F.today, createdAt: "2026-03-02T17:30:00Z")
+        XCTAssertEqual(
+            WorkoutMatch.match(session: todaySession, workouts: [morning, evening], now: TestData.at("2026-03-02T18:20:00Z"), timeZone: TestData.utc),
+            .matched(evening)
+        )
+        XCTAssertEqual(
+            WorkoutMatch.match(session: todaySession, workouts: [morning], now: TestData.at("2026-03-02T18:20:00Z"), timeZone: TestData.utc),
+            .ambiguous([morning])
+        )
+
+        let backend = FakeTrainingBackend()
+        let clock = Box(TestData.at("2026-03-02T18:20:00Z"))
+        let store = makeTrainingStore(backend, clock: clock)
+        await store.load()
+        store.begin(SessionDetail(session: todaySession))
+        let log = LogModel(store: store, alerts: FakeRestAlerts(), health: StubLogHealthSource(workouts: [morning]))
+
+        await log.beginFinish()
+        var form = try XCTUnwrap(log.finishForm)
+        XCTAssertEqual(form.source, .clock)
+        XCTAssertEqual(form.healthCandidates, [morning])
+
+        form.selectCandidate(morning)
+        XCTAssertEqual(form.source, .health)
+        XCTAssertEqual(form.activeCalories, "260")
+        XCTAssertEqual(form.healthCandidates, [])
+    }
+
+    @MainActor
+    func testDiscardFailedWriteRemovesItFromStore() async throws {
+        let rig = try await started()
+        try await logNext(rig, rig.bench)
+        await rig.backend.server.rejectNext("violates check constraint")
+
+        await rig.store.flush()
+        XCTAssertEqual(rig.store.failedWrites, 1)
+        let failed = try XCTUnwrap(rig.store.failedItems.first)
+
+        await rig.store.discardWrite(failed.qid)
+        XCTAssertEqual(rig.store.failedWrites, 0)
+        XCTAssertTrue(rig.store.failedItems.isEmpty)
+    }
+
+    func testSetRowTapBehaviorAndVoiceOverDescription() {
+        XCTAssertEqual(SetRow.tapAction(for: .next), .log)
+        XCTAssertEqual(SetRow.tapAction(for: .upcoming), .adjust)
+        XCTAssertEqual(SetRow.tapAction(for: .logged), .adjust)
+
+        XCTAssertEqual(
+            SetRow.accessibilityDescription(number: 2, target: SetDraft(load: 24, reps: 9), unit: .kg, status: .logged),
+            "Set 2, 24 kilograms, 9 reps, Logged"
+        )
+        XCTAssertEqual(
+            SetRow.accessibilityDescription(number: 3, target: SetDraft(load: 24, reps: 8, partial: true), unit: .kg, status: .upcoming),
+            "Set 3, 24 kilograms, 8 reps, partial, Upcoming"
+        )
     }
 }

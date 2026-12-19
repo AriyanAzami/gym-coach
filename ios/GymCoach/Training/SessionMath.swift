@@ -57,7 +57,7 @@ enum LiftStateProjection {
 
         var state = previous ?? CoachEngine.LiftState(exerciseId: exerciseID)
         state.lastWeight = weight
-        state.lastUnit = done.first?.unit
+        state.lastUnit = done.compactMap(\.unit).first
         state.lastReps = done.map(\.reps)
         state.lastFullReps = fullReps
         state.lastSets = fullSets.count
@@ -70,5 +70,50 @@ enum LiftStateProjection {
             state.lastWeightDelta = nil
         }
         return state
+    }
+}
+
+/// Matches a session being finished against HealthKit strength workouts from
+/// that day so finishing an old session or training twice in one day never
+/// silently imports the wrong Apple Watch workout.
+enum WorkoutMatch: Equatable, Sendable {
+    case none
+    case matched(StrengthWorkout)
+    case ambiguous([StrengthWorkout])
+
+    private static let overlapSlack: TimeInterval = 15 * 60
+    private static let oldSessionWindow: TimeInterval = 4 * 3600
+
+    static func match(
+        session: SessionRecord,
+        workouts: [StrengthWorkout],
+        now: Date,
+        timeZone: TimeZone
+    ) -> WorkoutMatch {
+        let sameDay = workouts.filter { workout in
+            LocalDate(workout.start, timeZone: timeZone) == session.date
+                || LocalDate(workout.end, timeZone: timeZone) == session.date
+        }
+        guard !sameDay.isEmpty else { return .none }
+
+        if let createdAt = Timestamp.parse(session.createdAt) {
+            let today = LocalDate(now, timeZone: timeZone)
+            let windowEnd: Date
+            if session.date == today {
+                windowEnd = max(createdAt, now)
+            } else {
+                windowEnd = createdAt.addingTimeInterval(oldSessionWindow)
+            }
+            let overlapping = sameDay.filter { workout in
+                workout.end >= createdAt.addingTimeInterval(-overlapSlack)
+                    && workout.start <= windowEnd.addingTimeInterval(overlapSlack)
+            }
+            if overlapping.count == 1 { return .matched(overlapping[0]) }
+            if overlapping.count > 1 { return .ambiguous(overlapping) }
+            return .ambiguous(sameDay)
+        }
+
+        if sameDay.count == 1 { return .matched(sameDay[0]) }
+        return .ambiguous(sameDay)
     }
 }

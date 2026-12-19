@@ -185,4 +185,136 @@ final class TodayModelTests: XCTestCase {
         XCTAssertEqual(model.state.openSession?.id, sessionID)
         XCTAssertEqual(model.startTitle, "Resume Upper A")
     }
+
+    @MainActor
+    func testAccountSwitchKeepsPreviousUsersOutboxSeparate() async throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "training-acct-\(UUID().uuidString)")
+        let backend = FakeTrainingBackend()
+        backend.userID = "user-a"
+        let store = makeTrainingStore(backend, outbox: nil, storageDirectory: dir)
+        await store.load()
+
+        let model = TodayModel(store: store)
+        backend.online = false
+        let startedA = await model.start()
+        XCTAssertNotNil(startedA)
+        let aQueued = await store.outbox.count
+        XCTAssertEqual(aQueued, 2)
+
+        backend.userID = "user-b"
+        backend.online = true
+        await store.load()
+        XCTAssertNil(store.detail)
+        XCTAssertNil(model.state.openSession)
+        let bQueued = await store.outbox.count
+        XCTAssertEqual(bQueued, 0)
+
+        await store.flush()
+        let sent = await backend.server.received
+        XCTAssertEqual(sent, [])
+
+        let aOutbox = Outbox(fileURL: TrainingStore.outboxURL(in: dir, userID: "user-a"), ownerUserID: "user-a")
+        let aStillOnDisk = await aOutbox.count
+        XCTAssertEqual(aStillOnDisk, 2)
+    }
+
+    @MainActor
+    func testOfflineColdStartRestoresCachedPlanAndOpenWorkout() async throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "training-offline-\(UUID().uuidString)")
+        let backend = FakeTrainingBackend()
+        backend.userID = "user-a"
+        let store = makeTrainingStore(backend, outbox: nil, storageDirectory: dir)
+        await store.load()
+
+        let today = TodayModel(store: store)
+        let log = LogModel(store: store, alerts: FakeRestAlerts(), health: nil)
+        backend.online = false
+        let startedID = await today.start()
+        let sessionID = try XCTUnwrap(startedID)
+        let bench = try XCTUnwrap(log.exercises.first)
+        await log.log(bench.target, setNumber: 1, in: bench.id)
+
+        // Simulate app termination and offline cold relaunch.
+        let offlineBackend = FakeTrainingBackend()
+        offlineBackend.userID = "user-a"
+        offlineBackend.loadError = SupabaseError.transport("The Internet connection appears to be offline.")
+        offlineBackend.online = false
+
+        let relaunched = makeTrainingStore(offlineBackend, outbox: nil, storageDirectory: dir)
+        await relaunched.load()
+
+        let relaunchedToday = TodayModel(store: relaunched)
+        XCTAssertEqual(try todayPlan(relaunchedToday).name, "Upper A")
+        XCTAssertNotNil(relaunched.staleMessage)
+        XCTAssertEqual(relaunched.detail?.session.id, sessionID)
+        XCTAssertEqual(relaunched.detail?.sets.count, 1)
+        XCTAssertEqual(relaunched.pendingWrites, 3)
+    }
+
+    @MainActor
+    func testStartDoesNotMutateLocalStateWhenOutboxPersistenceFails() async throws {
+        let blocker = FileManager.default.temporaryDirectory.appending(path: "start-blocker-\(UUID().uuidString)")
+        try Data("not-a-directory".utf8).write(to: blocker)
+        let unwritable = blocker.appending(path: "outbox.json")
+
+        let backend = FakeTrainingBackend()
+        let store = makeTrainingStore(backend, outbox: Outbox(fileURL: unwritable))
+        await store.load()
+        let model = TodayModel(store: store)
+
+        let started = await model.start()
+        XCTAssertNil(started)
+        XCTAssertNotNil(model.startProblem)
+        XCTAssertNil(store.detail)
+        XCTAssertTrue(store.data?.sessions.isEmpty == true)
+        XCTAssertEqual(model.startCount, 0)
+    }
+
+    @MainActor
+    func testTimeZoneChangeRecomputesTodayAndSessionDate() async throws {
+        let clock = Box(TestData.at("2026-03-02T23:30:00Z"))
+        let tz = Box(TestData.utc)
+        let backend = FakeTrainingBackend()
+        let store = makeTrainingStore(backend, clock: clock, timeZone: tz)
+        await store.load()
+        let model = TodayModel(store: store)
+        XCTAssertEqual(store.today, TestData.day("2026-03-02"))
+
+        tz.value = TimeZone(identifier: "Asia/Tokyo")!
+        store.handleSignificantTimeChange()
+        XCTAssertEqual(store.today, TestData.day("2026-03-03"))
+
+        let startedValue = await model.start()
+        let started = try XCTUnwrap(startedValue)
+        let session = try XCTUnwrap(store.data?.sessions.first(where: { $0.id == started }))
+        XCTAssertEqual(session.date, TestData.day("2026-03-03"))
+    }
+
+    @MainActor
+    func testFailedOfflineSessionLoadRecoversOnReloadAndRetry() async throws {
+        let existingSession = SessionRecord(id: "s-open", date: F.today, blockID: "block-1", dayIndex: 0)
+        var data = F.data()
+        data.sessions = [existingSession]
+
+        let backend = FakeTrainingBackend(data: data)
+        backend.sessionDetails["s-open"] = SessionDetail(
+            session: existingSession,
+            exercises: [SessionExerciseRecord(
+                id: "sx-1", sessionID: "s-open", slotID: "slot-bench", exerciseID: "ex-bench",
+                position: 0, targetWeight: 62.5, targetUnit: .kg, targetReps: 6, targetSets: 3
+            )]
+        )
+        let store = makeTrainingStore(backend)
+        await store.load()
+
+        backend.online = false
+        await store.open("s-open")
+        XCTAssertEqual(store.detail?.exercises.count, 0)
+        XCTAssertNotNil(store.detailMessage)
+
+        backend.online = true
+        await store.load()
+        XCTAssertEqual(store.detail?.exercises.count, 1)
+        XCTAssertNil(store.detailMessage)
+    }
 }

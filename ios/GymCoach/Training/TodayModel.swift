@@ -259,10 +259,12 @@ final class TodayModel {
             }
             return TodayState(content: .loading)
         }
-        let today = store.today
-        let key = "\(store.revision)|\(today)"
+        let now = store.now()
+        let timeZone = store.timeZone
+        let today = LocalDate(now, timeZone: timeZone)
+        let key = "\(store.revision)|\(today)|\(timeZone.identifier)|\(timeZone.secondsFromGMT(for: now))"
         if let cache, cache.key == key { return cache.state }
-        let fresh = TodayPlanner.state(data: data, engine: engine, today: today, now: store.now(), timeZone: store.timeZone)
+        let fresh = TodayPlanner.state(data: data, engine: engine, today: today, now: now, timeZone: timeZone)
         cache = (key, fresh)
         return fresh
     }
@@ -297,7 +299,9 @@ final class TodayModel {
             session = try .insert(
                 into: "sessions",
                 [SessionInsert(id: sessionID, date: store.today, blockID: block.id, dayIndex: plan.day.dayIndex)],
-                queuedAt: queuedAt
+                queuedAt: queuedAt,
+                groupID: sessionID,
+                blocksGroup: true
             )
             let rows = plan.exercises.enumerated().compactMap { index, target -> SessionExerciseInsert? in
                 guard let exerciseID = target.exerciseId else { return nil }
@@ -313,7 +317,14 @@ final class TodayModel {
                     targetSets: target.sets
                 )
             }
-            exercises = try .insert(into: "session_exercises", rows, queuedAt: queuedAt)
+            exercises = try .insert(
+                into: "session_exercises",
+                rows,
+                queuedAt: queuedAt,
+                groupID: sessionID,
+                blocksGroup: true
+            )
+            try await store.enqueue([session, exercises])
         } catch {
             startProblem = ErrorText.message(for: error)
             return nil
@@ -325,9 +336,6 @@ final class TodayModel {
         detail.apply(exercises)
         store.begin(detail)
         startCount += 1
-
-        await store.enqueue(session)
-        await store.enqueue(exercises)
         store.flushSoon()
         return sessionID
     }

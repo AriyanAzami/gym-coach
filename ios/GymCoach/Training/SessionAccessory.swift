@@ -23,7 +23,7 @@ struct SessionAccessory: View {
                             .lineLimit(1)
                         Spacer(minLength: Space.xs)
                         if let endsAt = pill.restEndsAt {
-                            RestClock(endsAt: endsAt, role: .inline)
+                            RestClock(endsAt: endsAt, role: .inline, onExpired: { log.syncRest() })
                                 .padding(.horizontal, Space.xs)
                                 .padding(.vertical, Space.xxs)
                                 .background(Palette.surface, in: .capsule)

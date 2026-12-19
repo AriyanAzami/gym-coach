@@ -175,7 +175,7 @@ final class TrainingRESTTests: XCTestCase {
         ])
         let rest = client(fake)
         let outbox = Outbox(fileURL: nil)
-        await outbox.enqueue(try setWrite())
+        try await outbox.enqueue(try setWrite())
 
         let first = await outbox.flush { try await rest.perform($0) }
         XCTAssertEqual(first, Outbox.FlushResult(sent: 0, failed: 0, kept: 1))
@@ -187,5 +187,37 @@ final class TrainingRESTTests: XCTestCase {
         XCTAssertEqual(requests[0].body, requests[1].body)
         let remaining = await outbox.count
         XCTAssertEqual(remaining, 0)
+    }
+
+    func testSessionExerciseDeviationEncodesSkippedAndNull() throws {
+        let skip = try PendingWrite.update("session_exercises", id: sxID, SessionExerciseDeviation(deviationNote: SessionExerciseRecord.skippedNote))
+        let unskip = try PendingWrite.update("session_exercises", id: sxID, SessionExerciseDeviation(deviationNote: nil))
+        XCTAssertEqual(text(skip.body), #"{"deviation_note":"skipped"}"#)
+        XCTAssertEqual(text(unskip.body), #"{"deviation_note":null}"#)
+    }
+
+    func testSupabaseAuthRefreshesSessionAndNormalizesExpiresAt() async throws {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let body = #"{"access_token":"new-access","refresh_token":"new-refresh","expires_in":3600,"token_type":"bearer","user":{"id":"user-1"}}"#
+        let fake = ScriptedTransport([.reply(200, body)])
+        let refreshed = try await SupabaseAuth.refreshSession(
+            config: config,
+            refreshToken: "old-refresh",
+            transport: fake,
+            now: now
+        )
+
+        XCTAssertEqual(refreshed.token.accessToken, "new-access")
+        XCTAssertEqual(refreshed.token.refreshToken, "new-refresh")
+        XCTAssertEqual(refreshed.token.userID, "user-1")
+        XCTAssertEqual(refreshed.token.expiresAt, now.addingTimeInterval(3600))
+        XCTAssertTrue(refreshed.rawJSON.contains("\"expires_at\""))
+
+        let requests = await fake.requests
+        let request = try XCTUnwrap(requests.first)
+        XCTAssertEqual(request.method, "POST")
+        XCTAssertEqual(request.url.path(), "/auth/v1/token")
+        XCTAssertEqual(query(request), ["grant_type=refresh_token"])
+        XCTAssertEqual(request.headers["apikey"], "anon-test-key")
     }
 }

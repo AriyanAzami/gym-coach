@@ -4,7 +4,8 @@ import GymCoachCore
 /// What Today and Log read, as `store.state` holds it in the web app. Rows that
 /// engine.js reads are kept in the engine's own types, so they cross into the
 /// engine unchanged.
-struct TrainingData: Sendable {
+struct TrainingData: Codable, Sendable {
+    var userID: String?
     var rules: JSONValue?
     var exercises: [CoachEngine.Exercise] = []
     var activeBlock: BlockRecord?
@@ -31,12 +32,17 @@ struct TrainingData: Sendable {
     }
 }
 
+struct TrainingWriter: Sendable {
+    let userID: String?
+    let send: @Sendable (PendingWrite) async throws -> Void
+}
+
 @MainActor
 protocol TrainingBackend: AnyObject {
     func load(today: LocalDate) async throws -> TrainingData
     func loadSession(_ session: SessionRecord) async throws -> SessionDetail
-    /// A sender for the outbox, signed in for one flush.
-    func writer() async throws -> @Sendable (PendingWrite) async throws -> Void
+    /// A sender for the outbox, signed in for one flush, along with the token's user id.
+    func writer() async throws -> TrainingWriter
 }
 
 /// Reads and writes over PostgREST with the session borrowed from the web view.
@@ -53,7 +59,8 @@ final class SupabaseTrainingBackend: TrainingBackend {
     /// The same reads as `loadFromServer` in store.js. The optional ones fall
     /// back to nothing on an error there, and do here.
     func load(today: LocalDate) async throws -> TrainingData {
-        let rest = try await client()
+        let token = try await tokenProvider()
+        let rest = makeREST(token.accessToken)
         async let rules = rest.latestRules()
         async let exercises: [CoachEngine.Exercise] = rest.rows(.exercises)
         async let blocks: [BlockRecord] = rest.rows(.activeBlock)
@@ -66,6 +73,7 @@ final class SupabaseTrainingBackend: TrainingBackend {
         async let volume: [WeeklyVolumeRow] = rest.rows(.weeklyVolume(weekStart: today.isoWeekStart))
 
         var data = TrainingData()
+        data.userID = token.userID
         data.rules = try await rules?.body
         data.exercises = try await exercises
         data.activeBlock = try await blocks.first
@@ -87,15 +95,13 @@ final class SupabaseTrainingBackend: TrainingBackend {
     }
 
     func loadSession(_ session: SessionRecord) async throws -> SessionDetail {
-        try await client().sessionDetail(session)
+        let token = try await tokenProvider()
+        return try await makeREST(token.accessToken).sessionDetail(session)
     }
 
-    func writer() async throws -> @Sendable (PendingWrite) async throws -> Void {
-        let rest = try await client()
-        return { try await rest.perform($0) }
-    }
-
-    private func client() async throws -> SupabaseREST {
-        makeREST(try await tokenProvider().accessToken)
+    func writer() async throws -> TrainingWriter {
+        let token = try await tokenProvider()
+        let rest = makeREST(token.accessToken)
+        return TrainingWriter(userID: token.userID) { try await rest.perform($0) }
     }
 }

@@ -119,6 +119,37 @@ final class SessionBridgeTests: XCTestCase {
         await assertError(.signedOut, bridge(host, sleeps: sleeps))
         XCTAssertEqual(sleeps.value.count, 1)
     }
+
+    @MainActor
+    func testExpiredSessionRefreshesNativelyAndWritesBackToWebStorage() async throws {
+        let host = FakeSessionHost([sessionJSON(accessToken: "expired-token", expiresAt: now.addingTimeInterval(-60))])
+        let refreshedBody = sessionJSON(accessToken: "native-fresh-token", expiresAt: now.addingTimeInterval(3600))
+        let transport = RecordingTransport([TestData.json(refreshedBody)])
+        let bridge = SessionBridge(
+            host: host,
+            config: TestData.config,
+            now: { now },
+            refreshTimeout: .seconds(20),
+            pollInterval: .milliseconds(500),
+            sleep: { _ in XCTFail("should not poll when native refresh transport is provided") },
+            refreshTransport: transport
+        )
+
+        let token = try await bridge.currentToken()
+        XCTAssertEqual(token.accessToken, "native-fresh-token")
+        let requests = await transport.requests
+        XCTAssertEqual(requests.count, 1)
+        XCTAssertEqual(requests.first?.url.path(), "/auth/v1/token")
+        XCTAssertEqual(host.expressions.count, 2)
+        XCTAssertTrue(host.expressions[1].contains("window.localStorage.setItem"))
+    }
+
+    func testHideNavScriptHidesWebTabBarAndCollapsesBarBottom() {
+        XCTAssertTrue(WebController.hideNavCSS.contains("#tabbar"))
+        XCTAssertTrue(WebController.hideNavCSS.contains("display: none !important"))
+        XCTAssertTrue(WebController.hideNavCSS.contains("--bar-bottom"))
+        XCTAssertTrue(WebController.hideNavScript.contains("native-hide-nav"))
+    }
 }
 
 final class LinkPolicyTests: XCTestCase {

@@ -18,6 +18,14 @@ public struct PendingWrite: Codable, Hashable, Sendable, Identifiable {
     public let rowIDs: [String]
     public let body: Data?
     public let queuedAt: Date
+    /// Account that created this write; refused if flushed under another user.
+    public var ownerUserID: String?
+    /// Logical group (typically the session id) used to keep dependent writes ordered.
+    public var groupID: String?
+    /// If rejected, holds every later write in the same `groupID`.
+    public var blocksGroup: Bool
+    /// Held behind any rejected write in the same `groupID` (e.g. session Finish).
+    public var waitsForGroup: Bool
     public internal(set) var attempts = 0
     public internal(set) var lastError: String?
     /// The database rejected it. It stays queued until it is withdrawn.
@@ -25,29 +33,124 @@ public struct PendingWrite: Codable, Hashable, Sendable, Identifiable {
 
     public var id: UUID { qid }
 
-    init(qid: UUID, table: String, action: Action, rowIDs: [String], body: Data?, queuedAt: Date) {
+    init(
+        qid: UUID,
+        table: String,
+        action: Action,
+        rowIDs: [String],
+        body: Data?,
+        queuedAt: Date,
+        ownerUserID: String? = nil,
+        groupID: String? = nil,
+        blocksGroup: Bool = false,
+        waitsForGroup: Bool = false
+    ) {
         self.qid = qid
         self.table = table
         self.action = action
         self.rowIDs = rowIDs
         self.body = body
         self.queuedAt = queuedAt
+        self.ownerUserID = ownerUserID
+        self.groupID = groupID
+        self.blocksGroup = blocksGroup
+        self.waitsForGroup = waitsForGroup
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case qid, table, action, rowIDs, body, queuedAt
+        case ownerUserID, groupID, blocksGroup, waitsForGroup
+        case attempts, lastError, failed
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        qid = try c.decode(UUID.self, forKey: .qid)
+        table = try c.decode(String.self, forKey: .table)
+        action = try c.decode(Action.self, forKey: .action)
+        rowIDs = try c.decode([String].self, forKey: .rowIDs)
+        body = try c.decodeIfPresent(Data.self, forKey: .body)
+        queuedAt = try c.decode(Date.self, forKey: .queuedAt)
+        ownerUserID = try c.decodeIfPresent(String.self, forKey: .ownerUserID)
+        groupID = try c.decodeIfPresent(String.self, forKey: .groupID)
+        blocksGroup = try c.decodeIfPresent(Bool.self, forKey: .blocksGroup) ?? false
+        waitsForGroup = try c.decodeIfPresent(Bool.self, forKey: .waitsForGroup) ?? false
+        attempts = try c.decodeIfPresent(Int.self, forKey: .attempts) ?? 0
+        lastError = try c.decodeIfPresent(String.self, forKey: .lastError)
+        failed = try c.decodeIfPresent(Bool.self, forKey: .failed) ?? false
     }
 
     public static func insert<Row: Encodable & Identifiable>(
-        into table: String, _ rows: [Row], qid: UUID = UUID(), queuedAt: Date = Date()
+        into table: String,
+        _ rows: [Row],
+        qid: UUID = UUID(),
+        queuedAt: Date = Date(),
+        ownerUserID: String? = nil,
+        groupID: String? = nil,
+        blocksGroup: Bool = false,
+        waitsForGroup: Bool = false
     ) throws -> PendingWrite where Row.ID == String {
-        PendingWrite(qid: qid, table: table, action: .insert, rowIDs: rows.map(\.id), body: try encode(rows), queuedAt: queuedAt)
+        PendingWrite(
+            qid: qid,
+            table: table,
+            action: .insert,
+            rowIDs: rows.map(\.id),
+            body: try encode(rows),
+            queuedAt: queuedAt,
+            ownerUserID: ownerUserID,
+            groupID: groupID,
+            blocksGroup: blocksGroup,
+            waitsForGroup: waitsForGroup
+        )
     }
 
     public static func update<Body: Encodable>(
-        _ table: String, id: String, _ body: Body, qid: UUID = UUID(), queuedAt: Date = Date()
+        _ table: String,
+        id: String,
+        _ body: Body,
+        qid: UUID = UUID(),
+        queuedAt: Date = Date(),
+        ownerUserID: String? = nil,
+        groupID: String? = nil,
+        blocksGroup: Bool = false,
+        waitsForGroup: Bool = false
     ) throws -> PendingWrite {
-        PendingWrite(qid: qid, table: table, action: .update, rowIDs: [id], body: try encode(body), queuedAt: queuedAt)
+        PendingWrite(
+            qid: qid,
+            table: table,
+            action: .update,
+            rowIDs: [id],
+            body: try encode(body),
+            queuedAt: queuedAt,
+            ownerUserID: ownerUserID,
+            groupID: groupID,
+            blocksGroup: blocksGroup,
+            waitsForGroup: waitsForGroup
+        )
     }
 
-    public static func delete(from table: String, id: String, qid: UUID = UUID(), queuedAt: Date = Date()) -> PendingWrite {
-        PendingWrite(qid: qid, table: table, action: .delete, rowIDs: [id], body: nil, queuedAt: queuedAt)
+    public static func delete(
+        from table: String,
+        id: String,
+        qid: UUID = UUID(),
+        queuedAt: Date = Date(),
+        ownerUserID: String? = nil,
+        groupID: String? = nil,
+        blocksGroup: Bool = false,
+        waitsForGroup: Bool = false
+    ) -> PendingWrite {
+        PendingWrite(
+            qid: qid,
+            table: table,
+            action: .delete,
+            rowIDs: [id],
+            body: nil,
+            queuedAt: queuedAt,
+            ownerUserID: ownerUserID,
+            groupID: groupID,
+            blocksGroup: blocksGroup,
+            waitsForGroup: waitsForGroup
+        )
     }
 
     /// The rows of an insert, or the body of an update, read back as `type`.
@@ -89,21 +192,36 @@ public actor Outbox {
         }
     }
 
+    private struct Envelope: Codable {
+        var ownerUserID: String?
+        var items: [PendingWrite]
+    }
+
     private static let errorLength = 200
 
     private let fileURL: URL?
+    public private(set) var ownerUserID: String?
     private var items: [PendingWrite]
     private var inFlight: Set<UUID> = []
     private var running: Task<FlushResult, Never>?
 
     /// With no file the queue lives in memory only.
-    public init(fileURL: URL?) {
+    public init(fileURL: URL?, ownerUserID: String? = nil) {
         self.fileURL = fileURL
-        if let fileURL, let data = try? Data(contentsOf: fileURL),
-           let saved = try? JSONDecoder().decode([PendingWrite].self, from: data) {
-            items = saved
+        if let fileURL, let data = try? Data(contentsOf: fileURL) {
+            if let envelope = try? JSONDecoder().decode(Envelope.self, from: data) {
+                items = envelope.items
+                self.ownerUserID = envelope.ownerUserID ?? ownerUserID
+            } else if let saved = try? JSONDecoder().decode([PendingWrite].self, from: data) {
+                items = saved
+                self.ownerUserID = ownerUserID
+            } else {
+                items = []
+                self.ownerUserID = ownerUserID
+            }
         } else {
             items = []
+            self.ownerUserID = ownerUserID
         }
     }
 
@@ -111,9 +229,33 @@ public actor Outbox {
     public var count: Int { items.count }
     public var failedCount: Int { items.filter(\.failed).count }
 
-    public func enqueue(_ write: PendingWrite) {
-        items.append(write)
-        save()
+    /// Persists one write durably before returning. Rolls back in memory if saving fails.
+    public func enqueue(_ write: PendingWrite) throws {
+        try enqueue([write])
+    }
+
+    /// Persists a batch of writes atomically in a single file write. Rolls back
+    /// all of them in memory if saving fails.
+    public func enqueue(_ writes: [PendingWrite]) throws {
+        guard !writes.isEmpty else { return }
+        let previousItems = items
+        let previousOwner = ownerUserID
+        if ownerUserID == nil, items.isEmpty {
+            ownerUserID = writes.compactMap(\.ownerUserID).first
+        }
+        let stamped = writes.map { write -> PendingWrite in
+            var copy = write
+            if copy.ownerUserID == nil { copy.ownerUserID = ownerUserID }
+            return copy
+        }
+        items.append(contentsOf: stamped)
+        do {
+            try save()
+        } catch {
+            items = previousItems
+            ownerUserID = previousOwner
+            throw error
+        }
     }
 
     /// Takes a write out before it has been sent. Returns false when it is being
@@ -122,7 +264,7 @@ public actor Outbox {
     public func withdraw(_ qid: UUID) -> Bool {
         guard !inFlight.contains(qid), let index = items.firstIndex(where: { $0.qid == qid }) else { return false }
         items.remove(at: index)
-        save()
+        try? save()
         return true
     }
 
@@ -131,21 +273,42 @@ public actor Outbox {
     }
 
     /// Sends queued writes in order. A second call while one is running waits
-    /// for that one rather than sending anything twice.
-    public func flush(using send: @escaping @Sendable (PendingWrite) async throws -> Void) async -> FlushResult {
+    /// for that one rather than sending anything twice. When `userID` is given,
+    /// writes owned by any other account are refused and kept untouched.
+    public func flush(
+        forUserID userID: String? = nil,
+        using send: @escaping @Sendable (PendingWrite) async throws -> Void
+    ) async -> FlushResult {
+        if let userID, let ownerUserID, ownerUserID != userID {
+            return FlushResult(sent: 0, failed: 0, kept: items.count)
+        }
         if let running { return await running.value }
-        let task = Task { await drain(send) }
+        let task = Task { await drain(forUserID: userID, send) }
         running = task
         let result = await task.value
         if running == task { running = nil }
         return result
     }
 
-    private func drain(_ send: @Sendable (PendingWrite) async throws -> Void) async -> FlushResult {
+    private func drain(
+        forUserID userID: String?,
+        _ send: @Sendable (PendingWrite) async throws -> Void
+    ) async -> FlushResult {
         var result = FlushResult()
         var attempted: Set<UUID> = []
+        var blockedGroups: Set<String> = []
+        var failedGroups: Set<String> = []
+        var blockedRowIDs: Set<String> = []
+
         while let next = items.first(where: { !attempted.contains($0.qid) }) {
             attempted.insert(next.qid)
+            if let userID, next.ownerUserID != userID {
+                continue
+            }
+            if isBlocked(next, blockedGroups: blockedGroups, failedGroups: failedGroups, blockedRowIDs: blockedRowIDs) {
+                continue
+            }
+
             inFlight.insert(next.qid)
             let failure: WriteFailure?
             do {
@@ -165,16 +328,37 @@ public actor Outbox {
             case .rejected(let message)?:
                 mark(next.qid, error: message, failed: true)
                 result.failed += 1
+                if let group = next.groupID {
+                    failedGroups.insert(group)
+                    if next.blocksGroup { blockedGroups.insert(group) }
+                }
+                for id in next.rowIDs { blockedRowIDs.insert(id) }
             case .retryable(let message)?:
                 mark(next.qid, error: message, failed: false)
-                save()
+                try? save()
                 result.kept = items.count
                 return result
             }
-            save()
+            try? save()
         }
         result.kept = items.count
         return result
+    }
+
+    private func isBlocked(
+        _ write: PendingWrite,
+        blockedGroups: Set<String>,
+        failedGroups: Set<String>,
+        blockedRowIDs: Set<String>
+    ) -> Bool {
+        if let group = write.groupID {
+            if blockedGroups.contains(group) { return true }
+            if write.waitsForGroup && failedGroups.contains(group) { return true }
+        }
+        if write.action != .insert, write.rowIDs.contains(where: { blockedRowIDs.contains($0) }) {
+            return true
+        }
+        return false
     }
 
     private func mark(_ qid: UUID, error: String, failed: Bool) {
@@ -184,13 +368,10 @@ public actor Outbox {
         items[index].failed = failed
     }
 
-    /// A save that fails leaves the queue working in memory; the next change
-    /// tries again.
-    private func save() {
+    private func save() throws {
         guard let fileURL else { return }
-        do {
-            try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try JSONEncoder().encode(items).write(to: fileURL, options: [.atomic])
-        } catch {}
+        try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let envelope = Envelope(ownerUserID: ownerUserID, items: items)
+        try JSONEncoder().encode(envelope).write(to: fileURL, options: [.atomic])
     }
 }

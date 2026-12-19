@@ -96,7 +96,7 @@ final class CalendarPlanModel {
         tokenProvider: @escaping @MainActor () async throws -> SessionToken,
         makeREST: @escaping @MainActor (String) -> SupabaseREST,
         now: @escaping @Sendable () -> Date = { Date() },
-        timeZone: TimeZone = .current,
+        timeZone: TimeZone = .autoupdatingCurrent,
         onSaved: @escaping @MainActor () -> Void = {},
         reloadWebApp: @escaping @MainActor () -> Void = {}
     ) {
