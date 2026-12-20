@@ -2,6 +2,8 @@
 
 Native iPhone and Apple Watch clients for the same Supabase backend and `app/js/engine.js` as the web PWA.
 
+Version 1.0.0. See [`CHANGELOG.md`](../CHANGELOG.md) for what it contains.
+
 ## What ships today
 
 **Tabs.** Native **Today**, **Log**, and **Progress** (Lifts, weekly volume vs rules, body weight trend, Apple Watch workout history for the last 90 days). **Block** and **Coach** (coach, journal, rules editor) load the GitHub Pages app in a shared `WKWebView`. The web view stays mounted but parked while a native tab is visible; injected CSS hides the web app’s own tab bar on Block and Coach.

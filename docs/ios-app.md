@@ -7,6 +7,8 @@ For build steps and what ships today, see `ios/README.md` and `docs/ios-design.m
 
 ## Implementation status (relative to the plan below)
 
+Released as version 1.0.0 on 2026-12-19 (see `CHANGELOG.md`).
+
 | Phase | Status |
 | --- | --- |
 | **Phase 1** — SwiftUI shell, shared web view, EventKit calendar proposals, HealthKit weigh-ins and workout prefill | **Done** |

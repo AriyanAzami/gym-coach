@@ -20,7 +20,9 @@ is in this repository. It lives in a private database, and every example file
 here uses invented numbers.
 
 It's built to be used as a home-screen web app on an iPhone in the gym, with
-patchy signal, but it runs in any modern browser.
+patchy signal, but it runs in any modern browser. There is also a native
+[iPhone and Apple Watch app](#iphone-and-apple-watch-app) built on the same
+database and the same progression engine.
 
 ```mermaid
 flowchart TD
@@ -45,6 +47,7 @@ Three tiers, by what they cost:
 ## Contents
 
 - [Features](#features)
+- [iPhone and Apple Watch app](#iphone-and-apple-watch-app)
 - [How it works](#how-it-works)
 - [Security model](#security-model)
 - [Design decisions](#design-decisions)
@@ -99,6 +102,40 @@ Three tiers, by what they cost:
   and the exercise library.
 - **Installable.** Works offline as a PWA, follows the system dark mode and
   needs no build step.
+
+## iPhone and Apple Watch app
+
+Version 1.0 of the native app lives in [`ios/`](ios/). It is a SwiftUI app for
+iOS 26 with a watchOS companion. It talks to the same Supabase project as the
+web app and signs in through it, so no password is stored natively.
+
+- **Native Today and Log.** Today's plan on solid "plates", a Start button that
+  turns into a live session pill, one tap to log a set at target, long-press
+  to adjust, Undo, and a "Next time" target after the last set.
+- **Same maths as the web.** The app runs the repository's own
+  [`engine.js`](app/js/engine.js) in JavaScriptCore. There is no second copy of
+  the progression rules, and parity tests check the two agree.
+- **Offline-safe writes.** Sets go through a persistent outbox with ids made on
+  the phone, scoped to the signed-in account, so retries never duplicate.
+- **Rest on the Lock Screen.** A Live Activity and Dynamic Island countdown
+  with the next set's target.
+- **Progress.** Per-lift charts, weekly hard sets per muscle against your
+  rules, body-weight trend, and Apple Watch workout history from Health with
+  heart-rate charts.
+- **Calendar and Health bridges.** Proposes availability windows from your
+  calendar, imports weigh-ins and prefills a workout's finish sheet from Health.
+- **Apple Watch companion.** "Start today's session" with Siri, one page per
+  exercise with do and don't cues from your own notes, reps on the Digital
+  Crown, rest countdown with haptics, heart rate and calories, and the sets
+  sent back to the phone without duplicates.
+- **Liquid Glass design.** Glass for navigation and controls only; numbers
+  always sit on opaque surfaces. Reduce Transparency and Reduce Motion are
+  respected.
+
+The other screens (block, coach, journal, settings) still open the web app
+inside the native shell. Build, signing and the known gaps are in
+[`ios/README.md`](ios/README.md); the design is in
+[`docs/ios-design.md`](docs/ios-design.md).
 
 ## How it works
 
@@ -489,6 +526,12 @@ test/                node --test suites
 tools/               make-icons.mjs, generates the app icons
 .github/workflows/   test.yml (every push), pages.yml (deploy app/),
                      coach.yml (AI jobs)
+ios/                 native iPhone and Apple Watch app (SwiftUI)
+  GymCoach/          iPhone app: Today, Log, Progress, bridges, engine host
+  GymCoachWatch/     watchOS workout companion
+  GymCoachWidgets/   rest Live Activity
+  GymCoachCore/      Swift package: REST client, outbox, shared models
+  Config/            xcconfig; Local.xcconfig for signing is gitignored
 docs/                specification, build plan, design notes
 ```
 
@@ -498,6 +541,9 @@ docs/                specification, build plan, design notes
   table, view, gate and pipeline in detail.
 - [`docs/plan.md`](docs/plan.md): the task-by-task plan the project was built
   from.
+- [`docs/ios-app.md`](docs/ios-app.md) and
+  [`docs/ios-design.md`](docs/ios-design.md): the native app's plan and design.
+- [`CHANGELOG.md`](CHANGELOG.md): what each release added.
 - [`CLAUDE.md`](CLAUDE.md): the working rules for anyone, human or agent,
   changing the code.
 
