@@ -10,6 +10,10 @@ actor RecordingTransport: HTTPTransport {
         self.responses = responses
     }
 
+    func enqueue(_ response: HTTPResponse) {
+        responses.append(response)
+    }
+
     func send(_ request: HTTPRequest) async throws -> HTTPResponse {
         requests.append(request)
         return responses.isEmpty ? HTTPResponse(status: 200, body: Data("[]".utf8)) : responses.removeFirst()

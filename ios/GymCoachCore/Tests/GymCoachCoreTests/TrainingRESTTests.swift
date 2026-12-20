@@ -154,17 +154,39 @@ final class TrainingRESTTests: XCTestCase {
             switch SupabaseREST.writeFailure(for: error) {
             case .rejected: "rejected"
             case .retryable: "retryable"
+            case .unauthorized: "unauthorized"
+            case .offline: "offline"
             }
         }
-        XCTAssertEqual(kind(.unauthorized(message: "JWT expired")), "retryable")
-        XCTAssertEqual(kind(.http(status: 400, code: "PGRST301", message: nil)), "retryable")
+        XCTAssertEqual(kind(.unauthorized(message: "JWT expired")), "unauthorized")
+        XCTAssertEqual(kind(.http(status: 400, code: "PGRST301", message: nil)), "unauthorized")
+        XCTAssertEqual(kind(.http(status: 401, code: nil, message: nil)), "unauthorized")
         XCTAssertEqual(kind(.http(status: 400, code: "23514", message: "violates check constraint")), "rejected")
         XCTAssertEqual(kind(.http(status: 400, code: "22P02", message: "invalid input syntax")), "rejected")
         XCTAssertEqual(kind(.http(status: 400, code: "PGRST204", message: "unknown column")), "rejected")
         XCTAssertEqual(kind(.http(status: 403, code: "42501", message: "row-level security")), "rejected")
         XCTAssertEqual(kind(.http(status: 503, code: nil, message: nil)), "retryable")
         XCTAssertEqual(kind(.http(status: 502, code: "PGRST000", message: "no connection")), "retryable")
-        XCTAssertEqual(kind(.transport("offline")), "retryable")
+        XCTAssertEqual(kind(.transport("offline")), "offline")
+    }
+
+    func testAnUnknownClientErrorCodeIsRejectedSoItCannotHoldTheQueue() {
+        func kind(_ error: SupabaseError) -> String {
+            switch SupabaseREST.writeFailure(for: error) {
+            case .rejected: "rejected"
+            case .retryable: "retryable"
+            case .unauthorized: "unauthorized"
+            case .offline: "offline"
+            }
+        }
+        XCTAssertEqual(kind(.http(status: 400, code: "42703", message: "column does not exist")), "rejected")
+        XCTAssertEqual(kind(.http(status: 404, code: "42P01", message: "relation does not exist")), "rejected")
+        XCTAssertEqual(kind(.http(status: 400, code: "P0001", message: "raised by a trigger")), "rejected")
+        XCTAssertEqual(kind(.http(status: 418, code: nil, message: nil)), "rejected")
+        XCTAssertEqual(kind(.http(status: 408, code: nil, message: nil)), "retryable")
+        XCTAssertEqual(kind(.http(status: 429, code: nil, message: nil)), "retryable")
+        XCTAssertEqual(kind(.http(status: 503, code: nil, message: nil)), "retryable")
+        XCTAssertEqual(kind(.http(status: 500, code: "XX000", message: "internal")), "retryable")
     }
 
     func testARetryAfterALostResponseDoesNotDuplicate() async throws {

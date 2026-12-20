@@ -45,6 +45,8 @@ private struct ExercisePageView: View {
     let isCurrentPage: Bool
     let sessionWarnings: [String]
     @FocusState private var crownFocused: Bool
+    /// When true the Crown and the plus/minus buttons change the weight, not the reps.
+    @State private var editingWeight = false
 
     private var doneCount: Int {
         session.completedCount(for: slot)
@@ -63,6 +65,28 @@ private struct ExercisePageView: View {
             get: { session.repsValue(for: slot) },
             set: { session.setReps($0, for: slot) }
         )
+    }
+
+    private var load: WatchLoadDraft {
+        session.load(for: slot)
+    }
+
+    private var weightMode: Bool {
+        editingWeight && load.isAdjustable
+    }
+
+    /// The Crown turns in whole load steps away from the target.
+    private var loadStepsBinding: Binding<Double> {
+        Binding(
+            get: { Double(session.load(for: slot).stepsFromTarget) },
+            set: { session.setLoadSteps(Int($0.rounded()), for: slot) }
+        )
+    }
+
+    /// Down to zero, up to double the target (at least ten steps), or past it if the buttons went further.
+    private var loadStepsRange: ClosedRange<Double> {
+        let lowest = load.lowestSteps
+        return Double(lowest)...Double(max(10, -lowest, load.stepsFromTarget))
     }
 
     private var allDontCues: [String] {
@@ -154,15 +178,27 @@ private struct ExercisePageView: View {
         WatchPlateCard {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    if let load = slot.targetLoad {
-                        Text(WatchText.number(load))
-                            .watchNumeral(.hero)
-                            .foregroundStyle(WatchPalette.ink)
-                        if let unit = slot.targetUnit {
-                            Text(unit.rawValue)
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(WatchPalette.muted)
+                    if let weight = load.weight {
+                        Button {
+                            guard load.isAdjustable else { return }
+                            editingWeight.toggle()
+                            crownFocused = isCurrentPage && session.activeRest == nil
+                        } label: {
+                            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                                Text(WatchText.number(weight))
+                                    .watchNumeral(.hero)
+                                    .foregroundStyle(weightMode ? WatchPalette.accent : WatchPalette.ink)
+                                    .contentTransition(.numericText(value: weight))
+                                if let unit = load.unit {
+                                    Text(unit.rawValue)
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(WatchPalette.muted)
+                                }
+                            }
                         }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Weight \(WatchText.load(weight, unit: load.unit, perHand: slot.perHand))")
+                        .accessibilityHint(load.isAdjustable ? "Switches the Crown between weight and reps" : "")
                     } else {
                         Text("BW")
                             .watchNumeral(.hero)
@@ -173,7 +209,7 @@ private struct ExercisePageView: View {
                         .foregroundStyle(WatchPalette.muted)
                     Text("\(repsInt)")
                         .watchNumeral(.hero)
-                        .foregroundStyle(WatchPalette.accent)
+                        .foregroundStyle(weightMode ? WatchPalette.ink : WatchPalette.accent)
                         .contentTransition(.numericText(value: Double(repsInt)))
                 }
 
@@ -188,37 +224,45 @@ private struct ExercisePageView: View {
                     }
                     Spacer(minLength: 2)
                     Button {
-                        session.adjustReps(by: -1, for: slot)
+                        if weightMode {
+                            session.adjustLoad(bySteps: -1, for: slot)
+                        } else {
+                            session.adjustReps(by: -1, for: slot)
+                        }
                     } label: {
                         Image(systemName: "minus.circle.fill")
                             .font(.body)
                             .foregroundStyle(WatchPalette.muted)
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Fewer reps")
+                    .accessibilityLabel(weightMode ? "Less weight" : "Fewer reps")
 
-                    Text("Crown")
+                    Text(weightMode ? "Weight" : "Reps")
                         .font(.caption2)
                         .foregroundStyle(WatchPalette.muted)
 
                     Button {
-                        session.adjustReps(by: 1, for: slot)
+                        if weightMode {
+                            session.adjustLoad(bySteps: 1, for: slot)
+                        } else {
+                            session.adjustReps(by: 1, for: slot)
+                        }
                     } label: {
                         Image(systemName: "plus.circle.fill")
                             .font(.body)
                             .foregroundStyle(WatchPalette.muted)
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("More reps")
+                    .accessibilityLabel(weightMode ? "More weight" : "More reps")
                 }
             }
         }
         .focusable(true)
         .focused($crownFocused)
         .digitalCrownRotation(
-            repsBinding,
-            from: 1,
-            through: 50,
+            weightMode ? loadStepsBinding : repsBinding,
+            from: weightMode ? loadStepsRange.lowerBound : 1,
+            through: weightMode ? loadStepsRange.upperBound : 50,
             by: 1,
             sensitivity: .medium,
             isContinuous: false,

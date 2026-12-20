@@ -53,29 +53,33 @@ public struct BodyMetricRow: Codable, Hashable, Sendable {
 }
 
 /// A row for `body_metrics`. `user_id` is defaulted by the database.
-public struct BodyMetricInsert: Encodable, Hashable, Sendable {
+public struct BodyMetricInsert: Encodable, Hashable, Sendable, Identifiable {
+    /// Made on the phone, so a retry after a lost reply is recognised.
+    public let id: String
     public let date: LocalDate
     public let weight: Double
     public let unit: WeightUnit
     public let notes: String?
 
-    public init(date: LocalDate, weight: Double, unit: WeightUnit, notes: String? = nil) {
+    public init(date: LocalDate, weight: Double, unit: WeightUnit, notes: String? = nil, id: String = RowID.make()) {
+        self.id = id
         self.date = date
         self.weight = weight
         self.unit = unit
         self.notes = notes
     }
 
-    public init(_ sample: WeightSample, notes: String? = nil) {
-        self.init(date: sample.date, weight: sample.value, unit: sample.unit, notes: notes)
+    public init(_ sample: WeightSample, notes: String? = nil, id: String = RowID.make()) {
+        self.init(date: sample.date, weight: sample.value, unit: sample.unit, notes: notes, id: id)
     }
 
     enum CodingKeys: String, CodingKey {
-        case date, weight, unit, notes
+        case id, date, weight, unit, notes
     }
 
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
         try c.encode(date, forKey: .date)
         try c.encode(weight, forKey: .weight)
         try c.encode(unit, forKey: .unit)

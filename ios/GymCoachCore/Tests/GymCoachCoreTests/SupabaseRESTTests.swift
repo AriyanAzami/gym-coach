@@ -82,14 +82,45 @@ final class SupabaseRESTTests: XCTestCase {
 
     func testInsertBodyMetrics() async throws {
         let fake = FakeTransport([ok(#"[{"id":"b9","date":"2026-03-04","weight":70.9,"unit":"kg","notes":null}]"#, status: 201)])
-        let rows = try await client(fake).insertBodyMetrics([BodyMetricInsert(date: Fixture.day("2026-03-04"), weight: 70.9, unit: .kg)])
+        let rows = try await client(fake).insertBodyMetrics([BodyMetricInsert(date: Fixture.day("2026-03-04"), weight: 70.9, unit: .kg, id: "00000000-0000-4000-8000-00000000f001")])
         XCTAssertEqual(rows.map(\.id), ["b9"])
 
         let request = try await only(fake)
         XCTAssertEqual(request.url.path(), "/rest/v1/body_metrics")
         XCTAssertEqual(query(request), [])
         assertInsertHeaders(request)
-        XCTAssertEqual(body(request), #"[{"date":"2026-03-04","notes":null,"unit":"kg","weight":70.9}]"#)
+        XCTAssertEqual(body(request), #"[{"date":"2026-03-04","id":"00000000-0000-4000-8000-00000000f001","notes":null,"unit":"kg","weight":70.9}]"#)
+    }
+
+    func testAWeighInThatAlreadyLandedIsASuccessAndAddsNoRow() async throws {
+        let stored = #"[{"id":"00000000-0000-4000-8000-00000000f001","date":"2031-06-04","weight":81.3,"unit":"kg","notes":null}]"#
+        let fake = FakeTransport([
+            ok(#"{"code":"23505","message":"duplicate key value violates unique constraint \"body_metrics_pkey\""}"#, status: 409),
+            ok(stored),
+        ])
+        let insert = BodyMetricInsert(date: Fixture.day("2031-06-04"), weight: 81.3, unit: .kg, id: "00000000-0000-4000-8000-00000000f001")
+        let rows = try await client(fake).insertBodyMetrics([insert])
+        XCTAssertEqual(rows.map(\.id), ["00000000-0000-4000-8000-00000000f001"])
+
+        let requests = await fake.requests
+        XCTAssertEqual(requests.map(\.method), ["POST", "GET"])
+        XCTAssertEqual(query(requests[1]), ["select=id,date,weight,unit,notes", "id=in.(00000000-0000-4000-8000-00000000f001)"])
+    }
+
+    func testADuplicateOfADifferentWeighInStillFails() async {
+        let fake = FakeTransport([
+            ok(#"{"code":"23505","message":"duplicate key value violates unique constraint"}"#, status: 409),
+            ok("[]"),
+        ])
+        let insert = BodyMetricInsert(date: Fixture.day("2031-06-04"), weight: 81.3, unit: .kg, id: "00000000-0000-4000-8000-00000000f001")
+        do {
+            _ = try await client(fake).insertBodyMetrics([insert])
+            XCTFail("expected an error")
+        } catch {
+            XCTAssertEqual(error as? SupabaseError, .http(status: 409, code: "23505", message: "duplicate key value violates unique constraint"))
+        }
+        let methods = await fake.requests.map(\.method)
+        XCTAssertEqual(methods, ["POST", "GET"])
     }
 
     func testEmptyInsertsSendNothing() async throws {
@@ -119,7 +150,7 @@ final class SupabaseRESTTests: XCTestCase {
 
     func testInsertAvailability() async throws {
         let fake = FakeTransport([ok(#"[{"id":"a1","starts_on":"2026-03-04","ends_on":"2026-03-04","sessions_per_week":null,"max_session_min":null,"reason":"Exam"}]"#, status: 201)])
-        let insert = try AvailabilityInsert(startsOn: Fixture.day("2026-03-04"), endsOn: Fixture.day("2026-03-04"), sessionsPerWeek: nil, maxSessionMin: nil, reason: "Exam")
+        let insert = try AvailabilityInsert(startsOn: Fixture.day("2026-03-04"), endsOn: Fixture.day("2026-03-04"), sessionsPerWeek: nil, maxSessionMin: nil, reason: "Exam", id: "00000000-0000-4000-8000-00000000f101")
         let rows = try await client(fake).insertAvailability([insert])
         XCTAssertEqual(rows.map(\.id), ["a1"])
 
@@ -128,8 +159,24 @@ final class SupabaseRESTTests: XCTestCase {
         assertInsertHeaders(request)
         XCTAssertEqual(
             body(request),
-            #"[{"ends_on":"2026-03-04","max_session_min":null,"reason":"Exam","sessions_per_week":null,"starts_on":"2026-03-04"}]"#
+            #"[{"ends_on":"2026-03-04","id":"00000000-0000-4000-8000-00000000f101","max_session_min":null,"reason":"Exam","sessions_per_week":null,"starts_on":"2026-03-04"}]"#
         )
+    }
+
+    func testAnAvailabilityWindowThatAlreadyLandedIsASuccessAndAddsNoRow() async throws {
+        let stored = #"[{"id":"00000000-0000-4000-8000-00000000f101","starts_on":"2031-06-09","ends_on":"2031-06-12","sessions_per_week":null,"max_session_min":null,"reason":"Fabricated trip"}]"#
+        let fake = FakeTransport([
+            ok(#"{"code":"23505","message":"duplicate key value violates unique constraint \"availability_pkey\""}"#, status: 409),
+            ok(stored),
+        ])
+        let insert = try AvailabilityInsert(
+            startsOn: Fixture.day("2031-06-09"), endsOn: Fixture.day("2031-06-12"),
+            sessionsPerWeek: nil, maxSessionMin: nil, reason: "Fabricated trip", id: "00000000-0000-4000-8000-00000000f101"
+        )
+        let rows = try await client(fake).insertAvailability([insert])
+        XCTAssertEqual(rows.map(\.id), ["00000000-0000-4000-8000-00000000f101"])
+        let methods = await fake.requests.map(\.method)
+        XCTAssertEqual(methods, ["POST", "GET"])
     }
 
     func testLatestRulesReadsCurrentDocuments() async throws {

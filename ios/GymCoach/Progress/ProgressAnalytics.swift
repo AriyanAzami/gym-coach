@@ -1,15 +1,14 @@
 import Foundation
 import GymCoachCore
 
-/// Unit conversion matching `toUnit` in `app/js/engine.js` (same physical
-/// definition of a pound, rounded to hundredths).
+/// Unit conversion through `toUnit` in `app/js/engine.js`, so a chart never
+/// disagrees with the web app about a pound. Without an engine only values
+/// already in the wanted unit pass.
 enum WeightConverter {
-    static let kgPerLb = 0.45359237
-
-    static func toUnit(_ value: Double, from: WeightUnit, to: WeightUnit) -> Double {
+    static func toUnit(_ value: Double, from: WeightUnit, to: WeightUnit, engine: CoachEngine?) -> Double? {
         if from == to { return value }
-        let raw = from == .lb ? value * kgPerLb : value / kgPerLb
-        return (raw * 100).rounded() / 100
+        guard let engine else { return nil }
+        return try? engine.toUnit(value, from: from, to: to)
     }
 }
 
@@ -93,18 +92,17 @@ struct LiftSeriesSummary: Equatable, Sendable {
 }
 
 enum LiftChartBuilder {
-    /// Standard Epley estimate (`w * (1 + r / 30)`), returning the load itself
-    /// for singles and nil when load or reps are non-positive.
-    static func estimated1RM(weight: Double, reps: Int) -> Double? {
-        guard weight.isFinite, weight > 0, reps > 0 else { return nil }
-        let raw = reps == 1 ? weight : weight * (1.0 + Double(reps) / 30.0)
-        return (raw * 10).rounded() / 10
+    /// The engine's `estimatedOneRepMax`: the same Epley estimate the web app
+    /// would show, nil for a non-positive load or reps.
+    static func estimated1RM(weight: Double, reps: Int, engine: CoachEngine?) -> Double? {
+        guard let engine, weight.isFinite, weight > 0, reps > 0 else { return nil }
+        return try? engine.estimatedOneRepMax(load: weight, reps: reps)
     }
 
     /// Groups per-set `lift_history` rows into one exposure per session, sorted
     /// oldest first, matching `exposures()` in `app/js/screens-progress.js` and
     /// adding Epley estimated 1RM.
-    static func exposures(from rows: [LiftHistoryRow], fallbackUnit: WeightUnit = .kg) -> [LiftExposure] {
+    static func exposures(from rows: [LiftHistoryRow], fallbackUnit: WeightUnit = .kg, engine: CoachEngine?) -> [LiftExposure] {
         guard !rows.isEmpty else { return [] }
         let sortedRows = rows.sorted {
             if $0.date != $1.date { return $0.date < $1.date }
@@ -132,13 +130,13 @@ enum LiftChartBuilder {
                 if let r = row.reps { repsList.append(r) }
                 guard let rawWeight = row.weight, rawWeight.isFinite else { continue }
                 let rowUnit = row.unit ?? targetUnit
-                let converted = WeightConverter.toUnit(rawWeight, from: rowUnit, to: targetUnit)
+                guard let converted = WeightConverter.toUnit(rawWeight, from: rowUnit, to: targetUnit, engine: engine) else { continue }
                 if let current = topWeight {
                     topWeight = max(current, converted)
                 } else {
                     topWeight = converted
                 }
-                if let r = row.reps, let e1rm = estimated1RM(weight: converted, reps: r) {
+                if let r = row.reps, let e1rm = estimated1RM(weight: converted, reps: r, engine: engine) {
                     anyE1RMs.append(e1rm)
                     if !row.partial {
                         fullE1RMs.append(e1rm)
@@ -168,9 +166,10 @@ enum LiftChartBuilder {
         rows: [LiftHistoryRow],
         range: LiftRange,
         today: LocalDate,
-        fallbackUnit: WeightUnit = .kg
+        fallbackUnit: WeightUnit = .kg,
+        engine: CoachEngine?
     ) -> LiftSeriesSummary {
-        let all = exposures(from: rows, fallbackUnit: fallbackUnit)
+        let all = exposures(from: rows, fallbackUnit: fallbackUnit, engine: engine)
         let shown: [LiftExposure]
         if let days = range.days {
             let cutoff = today.adding(days: -days)
@@ -330,14 +329,15 @@ enum BodyTrendBuilder {
     static func weightPoints(
         bodyMetrics: [BodyMetricRow],
         bodyTrend: [BodyTrendRow],
-        unit: WeightUnit
+        unit: WeightUnit,
+        engine: CoachEngine?
     ) -> [BodyWeightPoint] {
         var seen: Set<LocalDate> = []
         var logged: [BodyWeightPoint] = []
         for row in bodyMetrics {
             guard let weight = row.weight, weight.isFinite, let rowUnit = row.unit else { continue }
             guard seen.insert(row.date).inserted else { continue }
-            let converted = WeightConverter.toUnit(weight, from: rowUnit, to: unit)
+            guard let converted = WeightConverter.toUnit(weight, from: rowUnit, to: unit, engine: engine) else { continue }
             logged.append(BodyWeightPoint(date: row.date, value: converted))
         }
         let source: [BodyWeightPoint]
@@ -347,7 +347,7 @@ enum BodyTrendBuilder {
             source = bodyTrend.compactMap { row in
                 guard let avg = row.avgWeight, avg.isFinite else { return nil }
                 let rowUnit = row.unit ?? .kg
-                let converted = WeightConverter.toUnit(avg, from: rowUnit, to: unit)
+                guard let converted = WeightConverter.toUnit(avg, from: rowUnit, to: unit, engine: engine) else { return nil }
                 return BodyWeightPoint(date: row.weekStart, value: converted)
             }
         }
@@ -424,7 +424,7 @@ enum BodyTrendBuilder {
         range: BodyRange,
         today: LocalDate
     ) -> BodyChartData {
-        let all = smoothed(points: weightPoints(bodyMetrics: bodyMetrics, bodyTrend: bodyTrend, unit: unit))
+        let all = smoothed(points: weightPoints(bodyMetrics: bodyMetrics, bodyTrend: bodyTrend, unit: unit, engine: engine))
         let shown: [BodyWeightPoint]
         if let days = range.days {
             let cutoff = today.adding(days: -days)
@@ -438,7 +438,7 @@ enum BodyTrendBuilder {
         } else {
             status = nil
         }
-        let rateInUnit: Double? = status?.rateKgPerWeek.map { WeightConverter.toUnit($0, from: .kg, to: unit) }
+        let rateInUnit: Double? = status?.rateKgPerWeek.flatMap { WeightConverter.toUnit($0, from: .kg, to: unit, engine: engine) }
         return BodyChartData(
             unit: unit,
             points: shown,

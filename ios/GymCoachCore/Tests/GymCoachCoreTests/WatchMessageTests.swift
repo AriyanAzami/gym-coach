@@ -100,7 +100,6 @@ final class WatchMessageTests: XCTestCase {
     func testRoundTripThroughData() throws {
         let messages: [WatchMessage] = [
             .todayPlan(plan),
-            .workoutFinished(workout),
             .sessionCompleted(completedSession),
             .sessionAcknowledged("00000000-0000-4000-8000-000000000099"),
             .requestPlan,
@@ -113,7 +112,6 @@ final class WatchMessageTests: XCTestCase {
     func testRoundTripThroughDictionary() throws {
         let messages: [WatchMessage] = [
             .todayPlan(plan),
-            .workoutFinished(workout),
             .sessionCompleted(completedSession),
             .sessionAcknowledged("00000000-0000-4000-8000-000000000099"),
             .requestPlan,
@@ -123,6 +121,12 @@ final class WatchMessageTests: XCTestCase {
             XCTAssertTrue(dictionary[WatchMessage.payloadKey] is Data)
             XCTAssertEqual(try WatchMessage(dictionary: dictionary), message)
         }
+    }
+
+    func testTheUnusedWorkoutFinishedMessageIsGone() throws {
+        let workoutJSON = String(decoding: try JSONEncoder().encode(workout), as: UTF8.self)
+        let old = Data(#"{"type":"workoutFinished","workout":\#(workoutJSON)}"#.utf8)
+        XCTAssertThrowsError(try WatchMessage(data: old))
     }
 
     func testWireFormat() throws {

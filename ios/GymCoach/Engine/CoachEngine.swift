@@ -31,7 +31,7 @@ final class CoachEngine {
     static let requiredExports = [
         "toUnit", "incrementFor", "addIncrement", "restForSlot", "nextTarget",
         "planForDay", "nextDayIndex", "sessionComplete", "checkinDue", "deloadDue",
-        "volumeVsTarget", "bodyStatus",
+        "volumeVsTarget", "bodyStatus", "newWeighIns", "deloadAsked", "estimatedOneRepMax",
     ]
 
     private let context: JSContext

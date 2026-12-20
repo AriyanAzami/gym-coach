@@ -27,18 +27,18 @@ final class AvailabilityInsertTests: XCTestCase {
     }
 
     func testNoTrainingWindowEncodesSnakeCaseWithNullsAndNoUserID() throws {
-        let insert = try AvailabilityInsert(confirmed: window())
+        let insert = try AvailabilityInsert(confirmed: window(), id: "00000000-0000-4000-8000-00000000f101")
         XCTAssertEqual(
             try Fixture.json(insert),
-            #"{"ends_on":"2026-03-06","max_session_min":null,"reason":"Exam week","sessions_per_week":null,"starts_on":"2026-03-04"}"#
+            #"{"ends_on":"2026-03-06","id":"00000000-0000-4000-8000-00000000f101","max_session_min":null,"reason":"Exam week","sessions_per_week":null,"starts_on":"2026-03-04"}"#
         )
     }
 
     func testConfirmedBusyWindowWithOwnerCap() throws {
-        let insert = try AvailabilityInsert(confirmed: window(.busy, sessions: 2.5, maxMin: 45))
+        let insert = try AvailabilityInsert(confirmed: window(.busy, sessions: 2.5, maxMin: 45), id: "00000000-0000-4000-8000-00000000f101")
         XCTAssertEqual(
             try Fixture.json(insert),
-            #"{"ends_on":"2026-03-06","max_session_min":45,"reason":"Exam week","sessions_per_week":2.5,"starts_on":"2026-03-04"}"#
+            #"{"ends_on":"2026-03-06","id":"00000000-0000-4000-8000-00000000f101","max_session_min":45,"reason":"Exam week","sessions_per_week":2.5,"starts_on":"2026-03-04"}"#
         )
     }
 

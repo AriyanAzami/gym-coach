@@ -1,6 +1,7 @@
 /* Pure coaching maths: plain data in, plain data out. No Supabase, no DOM, no
    clock — the caller passes today's date in. Every coaching number comes from
-   the rules document; the only constant here is the definition of a pound. */
+   the rules document; the only constants here are the definition of a pound,
+   the Epley formula, and two screen constants shared with the iPhone app. */
 
 const KG_PER_LB = 0.45359237;
 const UNITS = ['lb', 'kg'];
@@ -695,4 +696,23 @@ export function newWeighIns(read, existing) {
     }
   }
   return { add, alreadyLogged, disagree };
+}
+
+/* A deload job asked for recently. The iPhone app reads both constants and
+   this function, so the job text and the window cannot drift between clients. */
+export const DELOAD_MARKER = 'Deload week:';
+export const DELOAD_JOB_WINDOW_MS = 7 * 86400000;
+
+export function deloadAsked({ jobs, now }) {
+  return (jobs ?? []).some((j) => String(j?.instructions ?? '').includes(DELOAD_MARKER)
+    && j.status !== 'failed'
+    && now - Date.parse(j.created_at) < DELOAD_JOB_WINDOW_MS);
+}
+
+/* Epley estimate, rounded to 0.1; a single is the load itself. */
+export function estimatedOneRepMax(load, reps) {
+  if (typeof load !== 'number' || typeof reps !== 'number' || !Number.isFinite(load) || !Number.isFinite(reps)
+      || load <= 0 || reps <= 0) return null;
+  const raw = reps === 1 ? load : load * (1 + reps / 30);
+  return Math.round(raw * 10) / 10;
 }

@@ -26,6 +26,8 @@ public struct PendingWrite: Codable, Hashable, Sendable, Identifiable {
     public var blocksGroup: Bool
     /// Held behind any rejected write in the same `groupID` (e.g. session Finish).
     public var waitsForGroup: Bool
+    /// What the owner sees for this write if it fails, when the table name is not enough.
+    public var label: String?
     public internal(set) var attempts = 0
     public internal(set) var lastError: String?
     /// The database rejected it. It stays queued until it is withdrawn.
@@ -43,7 +45,8 @@ public struct PendingWrite: Codable, Hashable, Sendable, Identifiable {
         ownerUserID: String? = nil,
         groupID: String? = nil,
         blocksGroup: Bool = false,
-        waitsForGroup: Bool = false
+        waitsForGroup: Bool = false,
+        label: String? = nil
     ) {
         self.qid = qid
         self.table = table
@@ -55,11 +58,12 @@ public struct PendingWrite: Codable, Hashable, Sendable, Identifiable {
         self.groupID = groupID
         self.blocksGroup = blocksGroup
         self.waitsForGroup = waitsForGroup
+        self.label = label
     }
 
     enum CodingKeys: String, CodingKey {
         case qid, table, action, rowIDs, body, queuedAt
-        case ownerUserID, groupID, blocksGroup, waitsForGroup
+        case ownerUserID, groupID, blocksGroup, waitsForGroup, label
         case attempts, lastError, failed
     }
 
@@ -75,6 +79,7 @@ public struct PendingWrite: Codable, Hashable, Sendable, Identifiable {
         groupID = try c.decodeIfPresent(String.self, forKey: .groupID)
         blocksGroup = try c.decodeIfPresent(Bool.self, forKey: .blocksGroup) ?? false
         waitsForGroup = try c.decodeIfPresent(Bool.self, forKey: .waitsForGroup) ?? false
+        label = try c.decodeIfPresent(String.self, forKey: .label)
         attempts = try c.decodeIfPresent(Int.self, forKey: .attempts) ?? 0
         lastError = try c.decodeIfPresent(String.self, forKey: .lastError)
         failed = try c.decodeIfPresent(Bool.self, forKey: .failed) ?? false
@@ -88,7 +93,8 @@ public struct PendingWrite: Codable, Hashable, Sendable, Identifiable {
         ownerUserID: String? = nil,
         groupID: String? = nil,
         blocksGroup: Bool = false,
-        waitsForGroup: Bool = false
+        waitsForGroup: Bool = false,
+        label: String? = nil
     ) throws -> PendingWrite where Row.ID == String {
         PendingWrite(
             qid: qid,
@@ -100,7 +106,8 @@ public struct PendingWrite: Codable, Hashable, Sendable, Identifiable {
             ownerUserID: ownerUserID,
             groupID: groupID,
             blocksGroup: blocksGroup,
-            waitsForGroup: waitsForGroup
+            waitsForGroup: waitsForGroup,
+            label: label
         )
     }
 
@@ -171,9 +178,15 @@ public enum WriteFailure: Error, Hashable, Sendable {
     /// The database will reject it however often it is sent. It is kept and
     /// marked failed, and the writes behind it still go.
     case rejected(String)
-    /// The network, a timeout or an expired token. The flush stops, so no later
-    /// write can overtake it.
+    /// A server error or a timeout. The flush stops, so no later write can
+    /// overtake it, until the write has failed `maxAttempts` times.
     case retryable(String)
+    /// No connection. The flush stops and the attempt is not counted, so a
+    /// workout logged without signal never turns into failed writes.
+    case offline(String)
+    /// Signed out or an expired token. The flush stops and the attempt is not
+    /// counted, so waiting for sign-in never turns a write into a failure.
+    case unauthorized(String)
 }
 
 /// A durable queue of writes, so logging a set never fails for lack of signal.
@@ -198,16 +211,21 @@ public actor Outbox {
     }
 
     private static let errorLength = 200
+    /// A sync setting, not a coaching number: how many retryable failures a
+    /// write may have before it is marked failed so the queue behind it moves.
+    public static let defaultMaxAttempts = 10
 
     private let fileURL: URL?
+    private let maxAttempts: Int
     public private(set) var ownerUserID: String?
     private var items: [PendingWrite]
     private var inFlight: Set<UUID> = []
     private var running: Task<FlushResult, Never>?
 
     /// With no file the queue lives in memory only.
-    public init(fileURL: URL?, ownerUserID: String? = nil) {
+    public init(fileURL: URL?, ownerUserID: String? = nil, maxAttempts: Int = Outbox.defaultMaxAttempts) {
         self.fileURL = fileURL
+        self.maxAttempts = max(1, maxAttempts)
         if let fileURL, let data = try? Data(contentsOf: fileURL) {
             if let envelope = try? JSONDecoder().decode(Envelope.self, from: data) {
                 items = envelope.items
@@ -259,12 +277,18 @@ public actor Outbox {
     }
 
     /// Takes a write out before it has been sent. Returns false when it is being
-    /// sent right now or is already gone; the caller then has to undo it with a
+    /// sent right now, is already gone, or the removal could not be saved (it
+    /// would come back after a relaunch); the caller then has to undo it with a
     /// write of its own.
     public func withdraw(_ qid: UUID) -> Bool {
         guard !inFlight.contains(qid), let index = items.firstIndex(where: { $0.qid == qid }) else { return false }
-        items.remove(at: index)
-        try? save()
+        let removed = items.remove(at: index)
+        do {
+            try save()
+        } catch {
+            items.insert(removed, at: index)
+            return false
+        }
         return true
     }
 
@@ -321,23 +345,38 @@ public actor Outbox {
             }
             inFlight.remove(next.qid)
 
+            var rejection: String?
             switch failure {
             case nil:
                 items.removeAll { $0.qid == next.qid }
                 result.sent += 1
             case .rejected(let message)?:
-                mark(next.qid, error: message, failed: true)
+                rejection = message
+            case .retryable(let message)?:
+                if next.attempts + 1 >= maxAttempts {
+                    rejection = "Gave up after \(next.attempts + 1) tries: \(message)"
+                } else {
+                    mark(next.qid, error: message, failed: false)
+                    try? save()
+                    result.kept = items.count
+                    return result
+                }
+            case .unauthorized(let message)?, .offline(let message)?:
+                if !next.failed {
+                    mark(next.qid, error: message, failed: false, counts: false)
+                }
+                try? save()
+                result.kept = items.count
+                return result
+            }
+            if let rejection {
+                mark(next.qid, error: rejection, failed: true)
                 result.failed += 1
                 if let group = next.groupID {
                     failedGroups.insert(group)
                     if next.blocksGroup { blockedGroups.insert(group) }
                 }
                 for id in next.rowIDs { blockedRowIDs.insert(id) }
-            case .retryable(let message)?:
-                mark(next.qid, error: message, failed: false)
-                try? save()
-                result.kept = items.count
-                return result
             }
             try? save()
         }
@@ -361,9 +400,9 @@ public actor Outbox {
         return false
     }
 
-    private func mark(_ qid: UUID, error: String, failed: Bool) {
+    private func mark(_ qid: UUID, error: String, failed: Bool, counts: Bool = true) {
         guard let index = items.firstIndex(where: { $0.qid == qid }) else { return }
-        items[index].attempts += 1
+        if counts { items[index].attempts += 1 }
         items[index].lastError = String(error.prefix(Self.errorLength))
         items[index].failed = failed
     }

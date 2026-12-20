@@ -75,8 +75,15 @@ final class WeighInsTests: XCTestCase {
     }
 
     func testInsertEncodesBodyMetricsColumns() throws {
-        let insert = BodyMetricInsert(sample("2026-03-04", 70.9))
-        XCTAssertEqual(try Fixture.json(insert), #"{"date":"2026-03-04","notes":null,"unit":"kg","weight":70.9}"#)
+        let insert = BodyMetricInsert(sample("2026-03-04", 70.9), id: "00000000-0000-4000-8000-00000000f001")
+        XCTAssertEqual(try Fixture.json(insert), #"{"date":"2026-03-04","id":"00000000-0000-4000-8000-00000000f001","notes":null,"unit":"kg","weight":70.9}"#)
+    }
+
+    func testEachInsertGetsItsOwnClientID() {
+        let first = BodyMetricInsert(sample("2026-03-04", 70.9))
+        let second = BodyMetricInsert(sample("2026-03-04", 70.9))
+        XCTAssertNotEqual(first.id, second.id)
+        XCTAssertEqual(first.id, first.id.lowercased())
     }
 
     func testRowDecodesNumericWeight() throws {

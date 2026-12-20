@@ -115,6 +115,8 @@ struct RootView: View {
                         onOpenToday: { router.select(.today) },
                         pendingWatchSummaries: app.watchSync.pendingSummaries,
                         watchImportProblem: app.watchSync.inbox.lastError,
+                        watchImportNotice: app.watchSync.inbox.lastNotice,
+                        onDismissWatchNotice: { app.watchSync.inbox.dismissNotice() },
                         onConfirmWatch: { id in _ = await app.watchSync.confirmPending(id) },
                         onDismissWatch: { id in app.watchSync.dismissPending(id) }
                     )
