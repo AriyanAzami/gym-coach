@@ -15,9 +15,40 @@ public struct WatchPendingSummaryStore: Sendable {
             .appending(path: "pending-summaries.json")
     }
 
+    /// Reads the file one summary at a time, so one bad entry does not cost
+    /// the others. Whatever cannot be read is kept in a `.corrupt-` copy next to
+    /// the file before the readable part is written back.
     public func load() -> [WatchSessionSummary] {
         guard let data = try? Data(contentsOf: fileURL) else { return [] }
-        return (try? JSONDecoder().decode([WatchSessionSummary].self, from: data)) ?? []
+        guard let entries = try? JSONDecoder().decode([Entry].self, from: data) else {
+            setAside(move: true)
+            return []
+        }
+        let readable = entries.compactMap(\.summary)
+        if readable.count < entries.count {
+            setAside(move: false)
+            try? write(readable)
+        }
+        return readable
+    }
+
+    private struct Entry: Decodable {
+        let summary: WatchSessionSummary?
+
+        init(from decoder: Decoder) throws {
+            summary = try? WatchSessionSummary(from: decoder)
+        }
+    }
+
+    private func setAside(move: Bool) {
+        let stamp = Int(Date().timeIntervalSince1970)
+        let name = "\(fileURL.deletingPathExtension().lastPathComponent).corrupt-\(stamp)-\(UUID().uuidString.prefix(8)).json"
+        let aside = fileURL.deletingLastPathComponent().appending(path: name)
+        if move {
+            try? FileManager.default.moveItem(at: fileURL, to: aside)
+        } else {
+            try? FileManager.default.copyItem(at: fileURL, to: aside)
+        }
     }
 
     @discardableResult
