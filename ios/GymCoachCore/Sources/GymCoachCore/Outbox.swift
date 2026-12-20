@@ -178,9 +178,12 @@ public enum WriteFailure: Error, Hashable, Sendable {
     /// The database will reject it however often it is sent. It is kept and
     /// marked failed, and the writes behind it still go.
     case rejected(String)
-    /// The network, a timeout or an expired token. The flush stops, so no later
-    /// write can overtake it.
+    /// The network or a timeout. The flush stops, so no later write can
+    /// overtake it, until the write has failed `maxAttempts` times.
     case retryable(String)
+    /// Signed out or an expired token. The flush stops and the attempt is not
+    /// counted, so waiting for sign-in never turns a write into a failure.
+    case unauthorized(String)
 }
 
 /// A durable queue of writes, so logging a set never fails for lack of signal.
@@ -205,16 +208,21 @@ public actor Outbox {
     }
 
     private static let errorLength = 200
+    /// A sync setting, not a coaching number: how many retryable failures a
+    /// write may have before it is marked failed so the queue behind it moves.
+    public static let defaultMaxAttempts = 10
 
     private let fileURL: URL?
+    private let maxAttempts: Int
     public private(set) var ownerUserID: String?
     private var items: [PendingWrite]
     private var inFlight: Set<UUID> = []
     private var running: Task<FlushResult, Never>?
 
     /// With no file the queue lives in memory only.
-    public init(fileURL: URL?, ownerUserID: String? = nil) {
+    public init(fileURL: URL?, ownerUserID: String? = nil, maxAttempts: Int = Outbox.defaultMaxAttempts) {
         self.fileURL = fileURL
+        self.maxAttempts = max(1, maxAttempts)
         if let fileURL, let data = try? Data(contentsOf: fileURL) {
             if let envelope = try? JSONDecoder().decode(Envelope.self, from: data) {
                 items = envelope.items
@@ -266,12 +274,18 @@ public actor Outbox {
     }
 
     /// Takes a write out before it has been sent. Returns false when it is being
-    /// sent right now or is already gone; the caller then has to undo it with a
+    /// sent right now, is already gone, or the removal could not be saved (it
+    /// would come back after a relaunch); the caller then has to undo it with a
     /// write of its own.
     public func withdraw(_ qid: UUID) -> Bool {
         guard !inFlight.contains(qid), let index = items.firstIndex(where: { $0.qid == qid }) else { return false }
-        items.remove(at: index)
-        try? save()
+        let removed = items.remove(at: index)
+        do {
+            try save()
+        } catch {
+            items.insert(removed, at: index)
+            return false
+        }
         return true
     }
 
@@ -328,23 +342,36 @@ public actor Outbox {
             }
             inFlight.remove(next.qid)
 
+            var rejection: String?
             switch failure {
             case nil:
                 items.removeAll { $0.qid == next.qid }
                 result.sent += 1
             case .rejected(let message)?:
-                mark(next.qid, error: message, failed: true)
+                rejection = message
+            case .retryable(let message)?:
+                if next.attempts + 1 >= maxAttempts {
+                    rejection = "Gave up after \(next.attempts + 1) tries: \(message)"
+                } else {
+                    mark(next.qid, error: message, failed: false)
+                    try? save()
+                    result.kept = items.count
+                    return result
+                }
+            case .unauthorized(let message)?:
+                mark(next.qid, error: message, failed: false, counts: false)
+                try? save()
+                result.kept = items.count
+                return result
+            }
+            if let rejection {
+                mark(next.qid, error: rejection, failed: true)
                 result.failed += 1
                 if let group = next.groupID {
                     failedGroups.insert(group)
                     if next.blocksGroup { blockedGroups.insert(group) }
                 }
                 for id in next.rowIDs { blockedRowIDs.insert(id) }
-            case .retryable(let message)?:
-                mark(next.qid, error: message, failed: false)
-                try? save()
-                result.kept = items.count
-                return result
             }
             try? save()
         }
@@ -368,9 +395,9 @@ public actor Outbox {
         return false
     }
 
-    private func mark(_ qid: UUID, error: String, failed: Bool) {
+    private func mark(_ qid: UUID, error: String, failed: Bool, counts: Bool = true) {
         guard let index = items.firstIndex(where: { $0.qid == qid }) else { return }
-        items[index].attempts += 1
+        if counts { items[index].attempts += 1 }
         items[index].lastError = String(error.prefix(Self.errorLength))
         items[index].failed = failed
     }

@@ -165,15 +165,18 @@ extension SupabaseREST {
         }
     }
 
-    /// Port of `classifyError` in store.js.
+    /// Based on `classifyError` in store.js, stricter about 4xx: any client
+    /// error other than auth, 408 and 429 is rejected whatever its code, so an
+    /// unknown code such as 42703 or a trigger's P0001 cannot hold the queue.
     static func writeFailure(for error: SupabaseError) -> WriteFailure {
         switch error {
         case .unauthorized(let message):
-            return .retryable(message ?? "signed out or token expired")
+            return .unauthorized(message ?? "signed out or token expired")
         case .http(let status, let code, let message):
             let text = message ?? "status \(status)"
-            if code == "PGRST301" || code == "PGRST303" || text.range(of: #"\bjwt\b"#, options: [.regularExpression, .caseInsensitive]) != nil {
-                return .retryable(text)
+            if status == 401 || code == "PGRST301" || code == "PGRST303"
+                || text.range(of: #"\bjwt\b"#, options: [.regularExpression, .caseInsensitive]) != nil {
+                return .unauthorized(text)
             }
             if let code {
                 let clientCode = code.count == 8 && (code.hasPrefix("PGRST1") || code.hasPrefix("PGRST2"))
@@ -181,7 +184,8 @@ extension SupabaseREST {
                 if code.hasPrefix("22") || code.hasPrefix("23") || clientCode || code == "42501" {
                     return .rejected(text)
                 }
-            } else if [400, 403, 404, 409, 422].contains(status) {
+            }
+            if (400..<500).contains(status), status != 408, status != 429 {
                 return .rejected(text)
             }
             return .retryable(text)

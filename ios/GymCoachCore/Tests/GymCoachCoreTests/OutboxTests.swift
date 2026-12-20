@@ -105,6 +105,71 @@ final class OutboxTests: XCTestCase {
         XCTAssertFalse(again)
     }
 
+    func testWithdrawKeepsTheWriteWhenTheRemovalCannotBeSaved() async throws {
+        let file = temporaryFile()
+        let outbox = Outbox(fileURL: file)
+        let write = try setWrite("a")
+        try await outbox.enqueue(write)
+
+        let folder = file.deletingLastPathComponent()
+        try FileManager.default.removeItem(at: folder)
+        try Data("not-a-directory".utf8).write(to: folder)
+
+        let withdrawn = await outbox.withdraw(write.qid)
+        XCTAssertFalse(withdrawn)
+        let stillQueued = await outbox.contains(write.qid)
+        XCTAssertTrue(stillQueued)
+    }
+
+    func testARetryableWritePastTheAttemptLimitFailsAndTheQueueMoves() async throws {
+        let log = SendLog(failing: ["a": .retryable("bad gateway")])
+        let outbox = Outbox(fileURL: nil, maxAttempts: 3)
+        try await outbox.enqueue(try setWrite("a"))
+        try await outbox.enqueue(try setWrite("b", setNo: 2))
+
+        for _ in 0..<2 {
+            let held = await outbox.flush { try await log.send($0) }
+            XCTAssertEqual(held, Outbox.FlushResult(sent: 0, failed: 0, kept: 2))
+        }
+        let third = await outbox.flush { try await log.send($0) }
+        XCTAssertEqual(third, Outbox.FlushResult(sent: 1, failed: 1, kept: 1))
+        let head = await outbox.all.first
+        XCTAssertEqual(head?.rowIDs, ["a"])
+        XCTAssertEqual(head?.failed, true)
+        XCTAssertEqual(head?.attempts, 3)
+    }
+
+    func testSignInWaitsNeverCountTowardTheAttemptLimit() async throws {
+        let log = SendLog(failing: ["a": .unauthorized("JWT expired")])
+        let outbox = Outbox(fileURL: nil, maxAttempts: 2)
+        try await outbox.enqueue(try setWrite("a"))
+
+        for _ in 0..<5 {
+            let result = await outbox.flush { try await log.send($0) }
+            XCTAssertEqual(result, Outbox.FlushResult(sent: 0, failed: 0, kept: 1))
+        }
+        let head = await outbox.all.first
+        XCTAssertEqual(head?.failed, false)
+        XCTAssertEqual(head?.attempts, 0)
+        XCTAssertEqual(head?.lastError, "JWT expired")
+    }
+
+    func testAnOutboxFileFromVersion100StillLoads() async throws {
+        let file = temporaryFile()
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let json = """
+        {"ownerUserID":"00000000-0000-4000-8000-0000000000aa","items":[{"qid":"00000000-0000-4000-8000-00000000e001",
+         "table":"sets","action":"insert","rowIDs":["r1","r2"],"queuedAt":0,"groupID":"s1",
+         "blocksGroup":false,"waitsForGroup":false,"attempts":2,"failed":false}]}
+        """
+        try Data(json.utf8).write(to: file)
+        let outbox = Outbox(fileURL: file)
+        let items = await outbox.all
+        XCTAssertEqual(items.map(\.rowIDs), [["r1", "r2"]])
+        XCTAssertEqual(items.first?.attempts, 2)
+        XCTAssertNil(items.first?.label)
+    }
+
     func testAWriteBeingSentCannotBeWithdrawn() async throws {
         let outbox = Outbox(fileURL: nil)
         let write = try setWrite("a")
