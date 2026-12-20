@@ -89,7 +89,8 @@ final class WatchSyncTests: XCTestCase {
             data: loaded,
             state: todayModel.state,
             today: F.today,
-            timeZone: TestData.utc
+            timeZone: TestData.utc,
+            engine: store.engine
         ))
 
         XCTAssertEqual(plan.dayName, "Upper A")
@@ -102,6 +103,7 @@ final class WatchSyncTests: XCTestCase {
         XCTAssertEqual(first.targetReps, 8)
         XCTAssertEqual(first.targetLoad, 60)
         XCTAssertEqual(first.targetUnit, .kg)
+        XCTAssertEqual(first.loadStep, 2.5, "the Watch steps the weight by the rules increment for barbell")
         XCTAssertFalse(first.perHand)
         XCTAssertEqual(first.restSeconds, 150)
         XCTAssertEqual(first.doCues, ["brace and pause", "belt on"])

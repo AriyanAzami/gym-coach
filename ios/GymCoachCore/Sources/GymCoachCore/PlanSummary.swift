@@ -72,6 +72,9 @@ public struct PlanSlot: Hashable, Sendable, Codable, Identifiable {
     /// these nil. The phone fills them from `CoachEngine`.
     public var targetLoad: Double?
     public var targetUnit: WeightUnit?
+    /// One load step in `targetUnit`, from the engine's `incrementFor`. Nil when
+    /// the phone could not work one out, or the plan came from a 1.0.0 phone.
+    public var loadStep: Double?
     public var slotID: String?
     public var exerciseID: String?
     public var targetReps: Int?
@@ -104,7 +107,8 @@ public struct PlanSlot: Hashable, Sendable, Codable, Identifiable {
         targetReps: Int? = nil,
         perHand: Bool = false,
         doCues: [String] = [],
-        dontCues: [String] = []
+        dontCues: [String] = [],
+        loadStep: Double? = nil
     ) {
         self.position = position
         self.exerciseName = exerciseName
@@ -121,12 +125,13 @@ public struct PlanSlot: Hashable, Sendable, Codable, Identifiable {
         self.perHand = perHand
         self.doCues = doCues
         self.dontCues = dontCues
+        self.loadStep = loadStep
     }
 
     enum CodingKeys: String, CodingKey {
         case position, exerciseName, sets, repMin, repMax, restSeconds, notes
         case targetLoad, targetUnit, slotID, exerciseID, targetReps, perHand
-        case doCues, dontCues
+        case doCues, dontCues, loadStep
     }
 
     public init(from decoder: Decoder) throws {
@@ -146,5 +151,6 @@ public struct PlanSlot: Hashable, Sendable, Codable, Identifiable {
         perHand = try c.decodeIfPresent(Bool.self, forKey: .perHand) ?? false
         doCues = try c.decodeIfPresent([String].self, forKey: .doCues) ?? []
         dontCues = try c.decodeIfPresent([String].self, forKey: .dontCues) ?? []
+        loadStep = try c.decodeIfPresent(Double.self, forKey: .loadStep)
     }
 }

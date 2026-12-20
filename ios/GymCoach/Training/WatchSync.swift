@@ -10,9 +10,11 @@ enum WatchPlanBuilder {
         data: TrainingData,
         state: TodayState,
         today: LocalDate,
-        timeZone: TimeZone
+        timeZone: TimeZone,
+        engine: CoachEngine? = nil
     ) -> PlanSummary? {
         guard case .plan(let todayPlan) = state.content else { return nil }
+        let rules = data.rules ?? .null
 
         let sessionWarnings = collectSessionWarnings(data: data, banners: state.banners, timeZone: timeZone)
 
@@ -31,6 +33,13 @@ enum WatchPlanBuilder {
             let dontCues = deduplicated([flag, stallOrBackoff])
 
             let weight = target.weight
+            let loadStep: Double? = {
+                guard weight != nil, let engine, let exercise,
+                      let increment = try? engine.increment(for: exercise, rules: rules),
+                      let step = try? engine.toUnit(increment.value, from: increment.unit, to: target.unit),
+                      step > 0 else { return nil }
+                return step
+            }()
             return PlanSlot(
                 position: slot?.position ?? index,
                 exerciseName: target.name ?? exercise?.name ?? "Unknown exercise",
@@ -46,7 +55,8 @@ enum WatchPlanBuilder {
                 targetReps: target.reps ?? slot?.repMin,
                 perHand: target.perHand,
                 doCues: doCues,
-                dontCues: dontCues
+                dontCues: dontCues,
+                loadStep: loadStep
             )
         }
 
@@ -594,7 +604,8 @@ final class WatchSync {
             data: data,
             state: today.state,
             today: training.today,
-            timeZone: training.timeZone
+            timeZone: training.timeZone,
+            engine: training.engine
         )
     }
 

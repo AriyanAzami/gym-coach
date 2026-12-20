@@ -89,6 +89,8 @@ final class GuidedWorkoutModel {
 
     /// Per-slot Digital Crown rep drafts keyed by `slot.position`.
     var repsByPosition: [Int: Double]
+    /// Per-slot weight drafts keyed by `slot.position`; they start at the target.
+    var loadsByPosition: [Int: WatchLoadDraft]
 
     @ObservationIgnored private let onFinished: @MainActor (WatchSessionSummary) -> Void
     @ObservationIgnored private let restNotifier: any WatchRestNotifying
@@ -110,10 +112,13 @@ final class GuidedWorkoutModel {
         self.now = now
         self.onFinished = onFinished
         var initialReps: [Int: Double] = [:]
+        var initialLoads: [Int: WatchLoadDraft] = [:]
         for slot in plan.slots {
             initialReps[slot.position] = Double(max(1, slot.resolvedTargetReps))
+            initialLoads[slot.position] = WatchLoadDraft(slot: slot)
         }
         self.repsByPosition = initialReps
+        self.loadsByPosition = initialLoads
     }
 
     var finishPageIndex: Int {
@@ -145,22 +150,34 @@ final class GuidedWorkoutModel {
         WKInterfaceDevice.current().play(.click)
     }
 
-    /// Logs one set for `slot` using the current Crown-adjusted rep count and
+    func load(for slot: PlanSlot) -> WatchLoadDraft {
+        loadsByPosition[slot.position] ?? WatchLoadDraft(slot: slot)
+    }
+
+    func setLoadSteps(_ steps: Int, for slot: PlanSlot) {
+        var draft = load(for: slot)
+        draft.setSteps(steps)
+        loadsByPosition[slot.position] = draft
+    }
+
+    func adjustLoad(bySteps delta: Int, for slot: PlanSlot) {
+        var draft = load(for: slot)
+        draft.adjust(by: delta)
+        loadsByPosition[slot.position] = draft
+        WKInterfaceDevice.current().play(.click)
+    }
+
+    /// Logs one set for `slot` at the Crown-adjusted reps and weight, and
     /// automatically starts the slot's rest countdown (when configured).
     func completeSet(for slot: PlanSlot, pageIndex: Int) {
         let setNumber = completedCount(for: slot) + 1
         let reps = max(1, Int(repsValue(for: slot).rounded()))
         let completed = WatchCompletedSet(
             id: RowID.make(),
-            slotPosition: slot.position,
-            slotID: slot.slotID,
-            exerciseID: slot.exerciseID,
-            exerciseName: slot.exerciseName,
+            slot: slot,
             setNumber: setNumber,
-            weight: slot.targetLoad,
-            unit: slot.targetUnit,
             reps: reps,
-            partial: false,
+            load: load(for: slot),
             completedAt: now()
         )
         completedSets.append(completed)
