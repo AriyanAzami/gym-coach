@@ -5,7 +5,7 @@
 import * as store from './store.js';
 import { h, cleanText, fmtLoad, fmtDate, fmtRest, encodeJobPrompt, toast, sheet, closeSheet, confirm, el, singleFlight, shrinkImage } from './ui.js';
 import { nav } from './nav.js';
-import { planForDay, volumeVsTarget, ymd, isoWeekStart, nextDayIndex, deloadDue, newWeighIns, checkinDue } from './engine.js';
+import { planForDay, volumeVsTarget, ymd, isoWeekStart, nextDayIndex, deloadDue, newWeighIns, checkinDue, DELOAD_MARKER, deloadAsked } from './engine.js';
 
 /* Which day the rotation points at. The view answers this; with no answer and
    days present, fall back to the first day rather than showing nothing. */
@@ -55,16 +55,10 @@ function unfinishedBanner() {
   </div>`;
 }
 
-const DELOAD_MARKER = 'Deload week:';
-const DELOAD_JOB_WINDOW_MS = 7 * 86400000;
-
 function deloadReasons() {
   const { rules, activeBlock, jobs, liftState, sessions } = store.state;
   if (!rules || /deload/i.test(activeBlock?.name ?? '')) return [];
-  const asked = (jobs ?? []).some((j) => String(j.instructions ?? '').includes(DELOAD_MARKER)
-    && j.status !== 'failed'
-    && Date.now() - Date.parse(j.created_at) < DELOAD_JOB_WINDOW_MS);
-  if (asked) return [];
+  if (deloadAsked({ jobs, now: Date.now() })) return [];
   return deloadDue({ liftState, sessions, activeBlock, rules, today: ymd(new Date()) }).reasons;
 }
 
