@@ -42,9 +42,18 @@ public struct SupabaseREST: Sendable {
         ])
     }
 
+    /// A duplicate of these rows' own ids means an earlier try landed and its
+    /// reply was lost, so the stored rows are returned as a success.
     public func insertBodyMetrics(_ rows: [BodyMetricInsert]) async throws -> [BodyMetricRow] {
         guard !rows.isEmpty else { return [] }
-        return try await insert("body_metrics", rows)
+        let ids = rows.map(\.id)
+        do {
+            return try await insert("body_metrics", rows)
+        } catch let error as SupabaseError {
+            let found: [BodyMetricRow] = try await landed(after: error, in: "body_metrics", columns: "id,date,weight,unit,notes", ids: ids)
+            guard Set(found.compactMap(\.id)) == Set(ids) else { throw error }
+            return found
+        }
     }
 
     /// Windows that share at least one day with `range`.
@@ -59,7 +68,26 @@ public struct SupabaseREST: Sendable {
 
     public func insertAvailability(_ rows: [AvailabilityInsert]) async throws -> [AvailabilityRow] {
         guard !rows.isEmpty else { return [] }
-        return try await insert("availability", rows)
+        let ids = rows.map(\.id)
+        do {
+            return try await insert("availability", rows)
+        } catch let error as SupabaseError {
+            let found: [AvailabilityRow] = try await landed(
+                after: error, in: "availability", columns: "id,starts_on,ends_on,sessions_per_week,max_session_min,reason", ids: ids
+            )
+            guard Set(found.map(\.id)) == Set(ids) else { throw error }
+            return found
+        }
+    }
+
+    /// After a `23505`, the rows that already carry these ids. Any other error is
+    /// thrown as it is.
+    private func landed<Row: Decodable>(after error: SupabaseError, in table: String, columns: String, ids: [String]) async throws -> [Row] {
+        guard case .http(_, "23505"?, _) = error else { throw error }
+        return try await get(table, [
+            ("select", columns),
+            ("id", "in.(\(ids.joined(separator: ",")))"),
+        ])
     }
 
     /// The highest version of the rules document, via the `current_documents`

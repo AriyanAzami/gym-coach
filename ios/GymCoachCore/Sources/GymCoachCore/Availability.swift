@@ -10,7 +10,9 @@ public enum AvailabilityInsertError: Error, Hashable, Sendable {
 
 /// A row for `availability`. `user_id` is left out because the database
 /// defaults it to `auth.uid()`. The ranges are the table's check constraints.
-public struct AvailabilityInsert: Encodable, Hashable, Sendable {
+public struct AvailabilityInsert: Encodable, Hashable, Sendable, Identifiable {
+    /// Made on the phone, so a retry after a lost reply is recognised.
+    public let id: String
     public let startsOn: LocalDate
     public let endsOn: LocalDate
     public let sessionsPerWeek: Double?
@@ -22,7 +24,8 @@ public struct AvailabilityInsert: Encodable, Hashable, Sendable {
         endsOn: LocalDate,
         sessionsPerWeek: Double?,
         maxSessionMin: Int?,
-        reason: String
+        reason: String,
+        id: String = RowID.make()
     ) throws {
         guard startsOn <= endsOn else {
             throw AvailabilityInsertError.endsBeforeStart(startsOn: startsOn, endsOn: endsOn)
@@ -33,6 +36,7 @@ public struct AvailabilityInsert: Encodable, Hashable, Sendable {
         if let maxSessionMin, !(1...300).contains(maxSessionMin) {
             throw AvailabilityInsertError.maxSessionMinOutOfRange(maxSessionMin)
         }
+        self.id = id
         self.startsOn = startsOn
         self.endsOn = endsOn
         self.sessionsPerWeek = sessionsPerWeek
@@ -40,7 +44,7 @@ public struct AvailabilityInsert: Encodable, Hashable, Sendable {
         self.reason = reason
     }
 
-    public init(confirmed window: ProposedWindow) throws {
+    public init(confirmed window: ProposedWindow, id: String = RowID.make()) throws {
         if window.kind == .busy && window.sessionsPerWeek == nil {
             throw AvailabilityInsertError.busyWindowNeedsSessionCap
         }
@@ -49,11 +53,13 @@ public struct AvailabilityInsert: Encodable, Hashable, Sendable {
             endsOn: window.endsOn,
             sessionsPerWeek: window.sessionsPerWeek,
             maxSessionMin: window.maxSessionMin,
-            reason: window.reason
+            reason: window.reason,
+            id: id
         )
     }
 
     enum CodingKeys: String, CodingKey {
+        case id
         case startsOn = "starts_on"
         case endsOn = "ends_on"
         case sessionsPerWeek = "sessions_per_week"
@@ -65,6 +71,7 @@ public struct AvailabilityInsert: Encodable, Hashable, Sendable {
     /// which PostgREST requires.
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
         try c.encode(startsOn, forKey: .startsOn)
         try c.encode(endsOn, forKey: .endsOn)
         if let sessionsPerWeek { try c.encode(sessionsPerWeek, forKey: .sessionsPerWeek) } else { try c.encodeNil(forKey: .sessionsPerWeek) }
