@@ -362,7 +362,9 @@ public actor Outbox {
                     return result
                 }
             case .unauthorized(let message)?, .offline(let message)?:
-                mark(next.qid, error: message, failed: false, counts: false)
+                if !next.failed {
+                    mark(next.qid, error: message, failed: false, counts: false)
+                }
                 try? save()
                 result.kept = items.count
                 return result

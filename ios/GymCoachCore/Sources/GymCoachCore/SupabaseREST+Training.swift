@@ -155,6 +155,12 @@ extension SupabaseREST {
                 let landed: Bool
                 do {
                     landed = try await alreadyLanded(write)
+                } catch let checkError as SupabaseError {
+                    switch Self.writeFailure(for: checkError) {
+                    case .offline(let reason): throw WriteFailure.offline(reason)
+                    case .unauthorized(let reason): throw WriteFailure.unauthorized(reason)
+                    default: throw WriteFailure.retryable("could not check for a duplicate")
+                    }
                 } catch {
                     throw WriteFailure.retryable("could not check for a duplicate")
                 }

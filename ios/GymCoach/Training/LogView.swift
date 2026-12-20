@@ -26,7 +26,7 @@ struct LogView: View {
                         .padding(Space.m)
                 }
             case .noSession:
-                if pendingWatchSummaries.isEmpty {
+                if pendingWatchSummaries.isEmpty && watchImportProblem == nil && watchImportNotice == nil {
                     ContentUnavailableView {
                         Label("No session running", systemImage: "figure.strengthtraining.traditional")
                     } description: {
@@ -38,13 +38,17 @@ struct LogView: View {
                     ScrollView {
                         VStack(alignment: .leading, spacing: Space.m) {
                             watchBanners()
-                            watchPendingSection(hasOpenSession: false)
+                            if !pendingWatchSummaries.isEmpty {
+                                watchPendingSection(hasOpenSession: false)
+                            }
                             PlateCard {
                                 VStack(alignment: .leading, spacing: Space.s) {
                                     Text("No session running")
                                         .font(.title3.weight(.semibold))
                                         .foregroundStyle(Palette.ink)
-                                    Text("Confirm the Apple Watch session above to start today's session and save its sets, or open Today.")
+                                    Text(pendingWatchSummaries.isEmpty
+                                         ? "Start today's session from Today and its sets appear here."
+                                         : "Confirm the Apple Watch session above to start today's session and save its sets, or open Today.")
                                         .font(.body)
                                         .foregroundStyle(Palette.muted)
                                     GlassPillButton("Go to Today", action: onOpenToday)

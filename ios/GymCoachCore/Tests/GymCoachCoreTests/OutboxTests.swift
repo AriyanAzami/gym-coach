@@ -9,6 +9,10 @@ private actor SendLog {
         self.failures = failures
     }
 
+    func fail(_ rowID: String, with failure: WriteFailure) {
+        failures[rowID] = failure
+    }
+
     func send(_ write: PendingWrite) throws {
         if let failure = failures[write.rowIDs.first ?? ""] { throw failure }
         sent.append(write)
@@ -152,6 +156,19 @@ final class OutboxTests: XCTestCase {
         XCTAssertEqual(head?.failed, false)
         XCTAssertEqual(head?.attempts, 0)
         XCTAssertEqual(head?.lastError, "JWT expired")
+    }
+
+    func testGoingOfflineKeepsAFailedWriteFailed() async throws {
+        let log = SendLog(failing: ["a": .rejected("violates check constraint")])
+        let outbox = Outbox(fileURL: nil)
+        try await outbox.enqueue(try setWrite("a"))
+        _ = await outbox.flush { try await log.send($0) }
+
+        await log.fail("a", with: .offline("The Internet connection appears to be offline."))
+        _ = await outbox.flush { try await log.send($0) }
+        let head = await outbox.all.first
+        XCTAssertEqual(head?.failed, true)
+        XCTAssertEqual(head?.lastError, "violates check constraint")
     }
 
     func testAWorkoutLoggedWithoutSignalNeverCountsTowardTheAttemptLimit() async throws {

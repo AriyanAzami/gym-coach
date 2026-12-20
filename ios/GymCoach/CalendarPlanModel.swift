@@ -146,7 +146,7 @@ final class CalendarPlanModel {
     }
 
     func overlapping(_ row: ProposalRow) -> [AvailabilityRow] {
-        existing.filter { $0.startsOn <= row.window.endsOn && row.window.startsOn <= $0.endsOn }
+        existing.filter { $0.id != row.rowID && $0.startsOn <= row.window.endsOn && row.window.startsOn <= $0.endsOn }
     }
 
     /// Why this row cannot be saved, including overlap with a saved window.

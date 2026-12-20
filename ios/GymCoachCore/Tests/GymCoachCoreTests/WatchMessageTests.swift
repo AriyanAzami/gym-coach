@@ -123,8 +123,9 @@ final class WatchMessageTests: XCTestCase {
         }
     }
 
-    func testTheUnusedWorkoutFinishedMessageIsGone() {
-        let old = Data(#"{"type":"workoutFinished","workout":{"durationMin":30}}"#.utf8)
+    func testTheUnusedWorkoutFinishedMessageIsGone() throws {
+        let workoutJSON = String(decoding: try JSONEncoder().encode(workout), as: UTF8.self)
+        let old = Data(#"{"type":"workoutFinished","workout":\#(workoutJSON)}"#.utf8)
         XCTAssertThrowsError(try WatchMessage(data: old))
     }
 

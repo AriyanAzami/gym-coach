@@ -25,7 +25,14 @@ public struct WatchPendingSummaryStore: Sendable {
     /// `safe` is false when an unreadable file could not be set aside, so
     /// writing over it would lose what it holds.
     private func read() -> (items: [WatchSessionSummary], safe: Bool) {
-        guard let data = try? Data(contentsOf: fileURL) else { return ([], true) }
+        let data: Data
+        do {
+            data = try Data(contentsOf: fileURL)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            return ([], true)
+        } catch {
+            return ([], false)
+        }
         guard let entries = try? JSONDecoder().decode([Entry].self, from: data) else {
             return ([], setAside(move: true))
         }
