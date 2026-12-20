@@ -149,6 +149,9 @@ final class WatchSessionInbox {
         var pending: [WatchSessionSummary] = []
         var processedIDs: [String] = []
         var workoutsByDate: [String: WorkoutSummary] = [:]
+        /// Summary id to the account that was signed in when it was kept. Absent
+        /// in files written by 1.0.0.
+        var owners: [String: String]?
     }
 
     private struct EnqueueResult {
@@ -179,6 +182,7 @@ final class WatchSessionInbox {
     @ObservationIgnored private var processedIDs: [String] = []
     @ObservationIgnored private var inFlightIDs: Set<String> = []
     @ObservationIgnored private var workoutsByDate: [String: WorkoutSummary] = [:]
+    @ObservationIgnored private var owners: [String: String] = [:]
     @ObservationIgnored private var lastSaveSucceeded = true
     @ObservationIgnored private let fileURL: URL?
 
@@ -189,7 +193,19 @@ final class WatchSessionInbox {
             pendingSummaries = saved.pending
             processedIDs = saved.processedIDs
             workoutsByDate = saved.workoutsByDate
+            owners = saved.owners ?? [:]
         }
+    }
+
+    /// The pending summaries this account may see and import. One kept with no
+    /// owner (from 1.0.0) goes to whichever account handles it first.
+    func pending(for userID: String?) -> [WatchSessionSummary] {
+        pendingSummaries.filter { belongs($0.id, to: userID) }
+    }
+
+    private func belongs(_ summaryID: String, to userID: String?) -> Bool {
+        guard let owner = owners[summaryID] else { return true }
+        return owner == userID
     }
 
     static func defaultURL(in directory: URL) -> URL {
@@ -225,6 +241,11 @@ final class WatchSessionInbox {
         inFlightIDs.insert(summary.id)
         defer { inFlightIDs.remove(summary.id) }
 
+        guard belongs(summary.id, to: store.currentUserID) else {
+            storePending(summary, owner: nil)
+            return .queuedForConfirmation
+        }
+
         let target = resolveTargetSession(for: summary, store: store)
 
         if case .open(let targetSession) = target {
@@ -249,18 +270,18 @@ final class WatchSessionInbox {
                         return .imported(insertedCount: result.insertedCount, sessionID: detail.session.id)
                     } else {
                         lastError = incompleteImportMessage(for: result)
-                        storePending(summary)
+                        storePending(summary, owner: store.currentUserID)
                         return .queuedForConfirmation
                     }
                 } catch {
                     lastError = ErrorText.message(for: error)
-                    storePending(summary)
+                    storePending(summary, owner: store.currentUserID)
                     return .queuedForConfirmation
                 }
             }
         }
 
-        storePending(summary)
+        storePending(summary, owner: store.currentUserID)
         return .queuedForConfirmation
     }
 
@@ -272,6 +293,10 @@ final class WatchSessionInbox {
     func confirm(_ summaryID: String, today: TodayModel, store: TrainingStore) async -> Int {
         guard !processedIDs.contains(summaryID), !inFlightIDs.contains(summaryID) else { return 0 }
         guard let summary = pendingSummaries.first(where: { $0.id == summaryID }) else { return 0 }
+        guard belongs(summaryID, to: store.currentUserID) else {
+            lastError = "This Apple Watch workout was kept for another account, so it was not imported into this one."
+            return 0
+        }
         inFlightIDs.insert(summaryID)
         defer { inFlightIDs.remove(summaryID) }
         lastError = nil
@@ -546,7 +571,12 @@ final class WatchSessionInbox {
         return exercises.first { $0.position == completed.slotPosition }
     }
 
-    private func storePending(_ summary: WatchSessionSummary) {
+    /// Keeps the summary for later. The first account to keep it owns it; a nil
+    /// owner leaves any existing owner as it is.
+    private func storePending(_ summary: WatchSessionSummary, owner: String?) {
+        if owners[summary.id] == nil, let owner {
+            owners[summary.id] = owner
+        }
         if let index = pendingSummaries.firstIndex(where: { $0.id == summary.id }) {
             pendingSummaries[index] = summary
         } else {
@@ -557,6 +587,7 @@ final class WatchSessionInbox {
     }
 
     private func markProcessed(_ id: String) {
+        owners[id] = nil
         guard !processedIDs.contains(id) else { return }
         processedIDs.append(id)
         if processedIDs.count > Self.maxProcessedHistory {
@@ -570,7 +601,7 @@ final class WatchSessionInbox {
             lastSaveSucceeded = true
             return true
         }
-        let state = StoredState(pending: pendingSummaries, processedIDs: processedIDs, workoutsByDate: workoutsByDate)
+        let state = StoredState(pending: pendingSummaries, processedIDs: processedIDs, workoutsByDate: workoutsByDate, owners: owners)
         do {
             try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
             try JSONEncoder().encode(state).write(to: fileURL, options: [.atomic])
@@ -604,7 +635,7 @@ final class WatchSync {
     }
 
     var pendingSummaries: [WatchSessionSummary] {
-        inbox.pendingSummaries
+        inbox.pending(for: training.currentUserID)
     }
 
     func workoutSummary(for date: LocalDate) -> WorkoutSummary? {
