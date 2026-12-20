@@ -1,5 +1,34 @@
 # Changelog
 
+## 1.0.1 (unreleased)
+
+Fixes from the 1.0.0 review (`docs/ios-fixes.md`). The web app changes only
+where it now shares two screen constants and the one-rep-max estimate with the
+iPhone through `engine.js`.
+
+### Apple Watch
+- A set is logged at the weight lifted. Tap the weight to change it with the
+  Digital Crown or the buttons, in the plan's own load steps; it never goes
+  below zero.
+- A file of unsent workouts that cannot be read is set aside instead of
+  blocking new ones, and any readable workouts in it are kept.
+
+### iPhone
+- A Watch set that lands on a set number already logged on the phone is added
+  after the phone's sets instead of being dropped, with a notice saying so.
+- Each Watch set is saved as its own write, so one rejected set no longer
+  holds back the rest. A failed set is named by exercise and set number.
+- A write that keeps failing stops after 10 tries and moves to the failed
+  list. Other client errors are rejected at once instead of blocking the
+  queue. A sign-in error pauses sending without using up tries.
+- Discarding a failed write is saved before it leaves the list.
+- Weigh-ins and availability carry their own ids, so a retry after a lost
+  reply is recognised instead of saved twice.
+- An Apple Watch workout kept for one account is never imported into another.
+- Units, the one-rep-max estimate, the deload-request marker and the weigh-in
+  matching now come from `engine.js`, the same code the web app runs.
+- Removed the unused Watch "workout finished" message.
+
 ## 1.0.0 (2026-12-19)
 
 First release of the native iPhone and Apple Watch app. The web app is

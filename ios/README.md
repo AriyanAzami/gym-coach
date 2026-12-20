@@ -2,7 +2,7 @@
 
 Native iPhone and Apple Watch clients for the same Supabase backend and `app/js/engine.js` as the web PWA.
 
-Version 1.0.0. See [`CHANGELOG.md`](../CHANGELOG.md) for what it contains.
+Version 1.0.1. See [`CHANGELOG.md`](../CHANGELOG.md) for what it contains.
 
 ## What ships today
 
