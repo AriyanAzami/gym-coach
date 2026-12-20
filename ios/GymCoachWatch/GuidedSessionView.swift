@@ -83,10 +83,10 @@ private struct ExercisePageView: View {
         )
     }
 
-    /// Down to zero, up to double the target or past it if the buttons went further.
+    /// Down to zero, up to double the target (at least ten steps), or past it if the buttons went further.
     private var loadStepsRange: ClosedRange<Double> {
         let lowest = load.lowestSteps
-        return Double(lowest)...Double(max(1, -lowest, load.stepsFromTarget))
+        return Double(lowest)...Double(max(10, -lowest, load.stepsFromTarget))
     }
 
     private var allDontCues: [String] {

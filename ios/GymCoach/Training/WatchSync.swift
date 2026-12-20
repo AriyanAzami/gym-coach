@@ -179,6 +179,10 @@ final class WatchSessionInbox {
     private(set) var lastError: String?
     /// Says when Watch sets were renumbered to go after the phone's own sets.
     private(set) var lastNotice: String?
+
+    func dismissNotice() {
+        lastNotice = nil
+    }
     @ObservationIgnored private var processedIDs: [String] = []
     @ObservationIgnored private var inFlightIDs: Set<String> = []
     @ObservationIgnored private var workoutsByDate: [String: WorkoutSummary] = [:]
@@ -260,7 +264,7 @@ final class WatchSessionInbox {
                !detail.exercises.isEmpty {
                 do {
                     let result = try await enqueueSets(from: summary, into: detail, store: store)
-                    lastNotice = Self.movedNotice(result.movedSets)
+                    if let notice = Self.movedNotice(result.movedSets) { lastNotice = notice }
                     if result.allAccountedFor {
                         markProcessed(summary.id)
                         pendingSummaries.removeAll { $0.id == summary.id }
@@ -346,7 +350,7 @@ final class WatchSessionInbox {
 
         do {
             let result = try await enqueueSets(from: summary, into: detail, store: store)
-            lastNotice = Self.movedNotice(result.movedSets)
+            if let notice = Self.movedNotice(result.movedSets) { lastNotice = notice }
             if result.allAccountedFor {
                 markProcessed(summary.id)
                 pendingSummaries.removeAll { $0.id == summary.id }

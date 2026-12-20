@@ -72,6 +72,30 @@ final class WatchLoadDraftTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(load.weight ?? -1, 0)
     }
 
+    func testAConvertedStepMultipleCanStepAllTheWayToZero() {
+        var pounds = slot
+        pounds.targetLoad = 34.05
+        pounds.loadStep = 2.27
+        var load = WatchLoadDraft(slot: pounds)
+        XCTAssertEqual(load.lowestSteps, -15)
+        load.adjust(by: -20)
+        XCTAssertEqual(load.weight, 0)
+    }
+
+    func testANegativeOrNonFiniteTargetIsTreatedAsNoWeight() {
+        var negative = slot
+        negative.targetLoad = -5
+        let fromNegative = WatchLoadDraft(slot: negative)
+        XCTAssertNil(fromNegative.weight)
+        XCTAssertNil(fromNegative.unit)
+        XCTAssertFalse(fromNegative.isAdjustable)
+        XCTAssertEqual(fromNegative.lowestSteps, 0)
+
+        var infinite = slot
+        infinite.targetLoad = .infinity
+        XCTAssertNil(WatchLoadDraft(slot: infinite).weight)
+    }
+
     func testRepeatedConvertedStepsDoNotDrift() {
         var pounds = slot
         pounds.targetLoad = 40

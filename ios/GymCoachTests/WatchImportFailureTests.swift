@@ -105,16 +105,16 @@ final class WatchImportFailureTests: XCTestCase {
 
 final class PendingWriteCompatibilityTests: XCTestCase {
     func testABatchedSetsWriteFromVersion100StillDecodes() throws {
-        let rows = #"[{"id":"00000000-0000-4000-8000-00000000c3a1","session_exercise_id":"se-1","set_no":1,"reps":5,"partial":false}]"#
+        let rows = #"[{"id":"00000000-0000-4000-8000-00000000c3a1","session_exercise_id":"se-1","set_no":1,"reps":5,"partial":false},{"id":"00000000-0000-4000-8000-00000000c3a2","session_exercise_id":"se-1","set_no":2,"reps":5,"partial":false}]"#
         let body = Data(rows.utf8).base64EncodedString()
         let json = """
         {"qid":"00000000-0000-4000-8000-00000000c3a0","table":"sets","action":"insert",
-         "rowIDs":["00000000-0000-4000-8000-00000000c3a1"],"body":"\(body)","queuedAt":0,
+         "rowIDs":["00000000-0000-4000-8000-00000000c3a1","00000000-0000-4000-8000-00000000c3a2"],"body":"\(body)","queuedAt":0,
          "blocksGroup":false,"waitsForGroup":false,"attempts":0,"failed":false}
         """
         let write = try JSONDecoder().decode(PendingWrite.self, from: Data(json.utf8))
         XCTAssertNil(write.label)
-        XCTAssertEqual(write.rowIDs, ["00000000-0000-4000-8000-00000000c3a1"])
+        XCTAssertEqual(write.rowIDs, ["00000000-0000-4000-8000-00000000c3a1", "00000000-0000-4000-8000-00000000c3a2"])
         XCTAssertEqual(FailedWritesSheet.describe(write), "Logged set (insert)")
     }
 }

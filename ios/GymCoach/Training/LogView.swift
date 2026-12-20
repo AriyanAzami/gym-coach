@@ -7,6 +7,7 @@ struct LogView: View {
     var pendingWatchSummaries: [WatchSessionSummary] = []
     var watchImportProblem: String? = nil
     var watchImportNotice: String? = nil
+    var onDismissWatchNotice: (() -> Void)? = nil
     var onConfirmWatch: ((String) async -> Void)? = nil
     var onDismissWatch: ((String) -> Void)? = nil
     @State private var showingFailedWrites = false
@@ -36,6 +37,7 @@ struct LogView: View {
                 } else {
                     ScrollView {
                         VStack(alignment: .leading, spacing: Space.m) {
+                            watchBanners()
                             watchPendingSection(hasOpenSession: false)
                             PlateCard {
                                 VStack(alignment: .leading, spacing: Space.s) {
@@ -117,6 +119,7 @@ struct LogView: View {
         let focused = model.focused
         return ScrollView {
             VStack(alignment: .leading, spacing: Space.m) {
+                watchBanners()
                 if !pendingWatchSummaries.isEmpty {
                     watchPendingSection(hasOpenSession: model.isSessionOpen)
                 }
@@ -290,13 +293,18 @@ struct LogView: View {
     }
 
     @ViewBuilder
-    private func watchPendingSection(hasOpenSession: Bool) -> some View {
+    private func watchBanners() -> some View {
         if let watchImportProblem {
             StatusBanner(kind: .bad, title: "Apple Watch import", message: watchImportProblem)
         }
         if let watchImportNotice {
-            StatusBanner(kind: .warn, title: "Apple Watch import", message: watchImportNotice)
+            StatusBanner(kind: .warn, title: "Apple Watch import", message: watchImportNotice,
+                         actionTitle: "OK", action: { onDismissWatchNotice?() })
         }
+    }
+
+    @ViewBuilder
+    private func watchPendingSection(hasOpenSession: Bool) -> some View {
         ForEach(pendingWatchSummaries) { summary in
             WatchImportCard(
                 summary: summary,
@@ -660,7 +668,7 @@ struct FailedWritesSheet: View {
         }
     }
 
-    static func describe(_ write: PendingWrite) -> String {
+    nonisolated static func describe(_ write: PendingWrite) -> String {
         if let label = write.label { return label }
         let what: String = switch write.table {
         case "sets": "Logged set"

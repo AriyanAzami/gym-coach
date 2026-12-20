@@ -246,6 +246,15 @@ final class WatchSyncTests: XCTestCase {
         XCTAssertEqual(appended.map(\.setNo), [3, 4])
         XCTAssertEqual(inbox.lastNotice, "2 Watch sets were added after your phone sets.")
 
+        // Re-sending the same sets changes nothing and keeps the notice until it is dismissed.
+        var again = differentID
+        again.id = "watch-run-2-again"
+        let againOutcome = await inbox.receive(again, store: store)
+        XCTAssertEqual(againOutcome, .imported(insertedCount: 0, sessionID: sessionID))
+        XCTAssertEqual(inbox.lastNotice, "2 Watch sets were added after your phone sets.")
+        inbox.dismissNotice()
+        XCTAssertNil(inbox.lastNotice)
+
         await store.flush()
         let serverSetRows = await backend.server.rowCount(in: "sets")
         XCTAssertEqual(serverSetRows, 4)

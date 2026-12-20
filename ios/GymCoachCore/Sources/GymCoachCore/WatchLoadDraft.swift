@@ -9,10 +9,11 @@ public struct WatchLoadDraft: Hashable, Sendable {
     public private(set) var weight: Double?
 
     public init(slot: PlanSlot) {
-        target = slot.targetLoad
-        unit = slot.targetLoad == nil ? nil : slot.targetUnit
+        let target = slot.targetLoad.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
+        self.target = target
+        unit = target == nil ? nil : slot.targetUnit
         step = slot.loadStep.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
-        weight = slot.targetLoad
+        weight = target
     }
 
     public var isAdjustable: Bool {
@@ -32,7 +33,8 @@ public struct WatchLoadDraft: Hashable, Sendable {
     /// The most steps down before the weight would go below zero.
     public var lowestSteps: Int {
         guard let target, let step else { return 0 }
-        return -Int((target / step).rounded(.down))
+        // A converted step can divide to just under a whole number, such as 2.9999999999999996.
+        return -Int((target / step + 1e-9).rounded(.down))
     }
 
     public mutating func setSteps(_ steps: Int) {
