@@ -18,15 +18,19 @@ iPhone through `engine.js`.
   after the phone's sets instead of being dropped, with a notice saying so.
 - Each Watch set is saved as its own write, so one rejected set no longer
   holds back the rest. A failed set is named by exercise and set number.
-- A write that keeps failing stops after 10 tries and moves to the failed
-  list. Other client errors are rejected at once instead of blocking the
-  queue. A sign-in error pauses sending without using up tries.
+- A write the server keeps refusing stops after 10 tries and moves to the
+  failed list. Other client errors are rejected at once instead of blocking
+  the queue. No signal and sign-in errors pause sending without using up
+  tries, so a workout logged offline never turns into failed writes.
 - Discarding a failed write is saved before it leaves the list.
 - Weigh-ins and availability carry their own ids, so a retry after a lost
-  reply is recognised instead of saved twice.
+  reply is recognised instead of saved twice. Calendar windows keep their id
+  across Save taps.
 - An Apple Watch workout kept for one account is never imported into another.
 - Units, the one-rep-max estimate, the deload-request marker and the weigh-in
-  matching now come from `engine.js`, the same code the web app runs.
+  matching now come from `engine.js`, the same code the web app runs. The
+  one-rep-max chart is labelled iPhone only, since the web app does not show
+  it yet.
 - Removed the unused Watch "workout finished" message.
 
 ## 1.0.0 (2026-12-19)
