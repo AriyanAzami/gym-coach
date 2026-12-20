@@ -26,6 +26,8 @@ public struct PendingWrite: Codable, Hashable, Sendable, Identifiable {
     public var blocksGroup: Bool
     /// Held behind any rejected write in the same `groupID` (e.g. session Finish).
     public var waitsForGroup: Bool
+    /// What the owner sees for this write if it fails, when the table name is not enough.
+    public var label: String?
     public internal(set) var attempts = 0
     public internal(set) var lastError: String?
     /// The database rejected it. It stays queued until it is withdrawn.
@@ -43,7 +45,8 @@ public struct PendingWrite: Codable, Hashable, Sendable, Identifiable {
         ownerUserID: String? = nil,
         groupID: String? = nil,
         blocksGroup: Bool = false,
-        waitsForGroup: Bool = false
+        waitsForGroup: Bool = false,
+        label: String? = nil
     ) {
         self.qid = qid
         self.table = table
@@ -55,11 +58,12 @@ public struct PendingWrite: Codable, Hashable, Sendable, Identifiable {
         self.groupID = groupID
         self.blocksGroup = blocksGroup
         self.waitsForGroup = waitsForGroup
+        self.label = label
     }
 
     enum CodingKeys: String, CodingKey {
         case qid, table, action, rowIDs, body, queuedAt
-        case ownerUserID, groupID, blocksGroup, waitsForGroup
+        case ownerUserID, groupID, blocksGroup, waitsForGroup, label
         case attempts, lastError, failed
     }
 
@@ -75,6 +79,7 @@ public struct PendingWrite: Codable, Hashable, Sendable, Identifiable {
         groupID = try c.decodeIfPresent(String.self, forKey: .groupID)
         blocksGroup = try c.decodeIfPresent(Bool.self, forKey: .blocksGroup) ?? false
         waitsForGroup = try c.decodeIfPresent(Bool.self, forKey: .waitsForGroup) ?? false
+        label = try c.decodeIfPresent(String.self, forKey: .label)
         attempts = try c.decodeIfPresent(Int.self, forKey: .attempts) ?? 0
         lastError = try c.decodeIfPresent(String.self, forKey: .lastError)
         failed = try c.decodeIfPresent(Bool.self, forKey: .failed) ?? false
@@ -88,7 +93,8 @@ public struct PendingWrite: Codable, Hashable, Sendable, Identifiable {
         ownerUserID: String? = nil,
         groupID: String? = nil,
         blocksGroup: Bool = false,
-        waitsForGroup: Bool = false
+        waitsForGroup: Bool = false,
+        label: String? = nil
     ) throws -> PendingWrite where Row.ID == String {
         PendingWrite(
             qid: qid,
@@ -100,7 +106,8 @@ public struct PendingWrite: Codable, Hashable, Sendable, Identifiable {
             ownerUserID: ownerUserID,
             groupID: groupID,
             blocksGroup: blocksGroup,
-            waitsForGroup: waitsForGroup
+            waitsForGroup: waitsForGroup,
+            label: label
         )
     }
 

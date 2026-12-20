@@ -6,6 +6,7 @@ struct LogView: View {
     let onOpenToday: () -> Void
     var pendingWatchSummaries: [WatchSessionSummary] = []
     var watchImportProblem: String? = nil
+    var watchImportNotice: String? = nil
     var onConfirmWatch: ((String) async -> Void)? = nil
     var onDismissWatch: ((String) -> Void)? = nil
     @State private var showingFailedWrites = false
@@ -292,6 +293,9 @@ struct LogView: View {
     private func watchPendingSection(hasOpenSession: Bool) -> some View {
         if let watchImportProblem {
             StatusBanner(kind: .bad, title: "Apple Watch import", message: watchImportProblem)
+        }
+        if let watchImportNotice {
+            StatusBanner(kind: .warn, title: "Apple Watch import", message: watchImportNotice)
         }
         ForEach(pendingWatchSummaries) { summary in
             WatchImportCard(
@@ -657,6 +661,7 @@ struct FailedWritesSheet: View {
     }
 
     static func describe(_ write: PendingWrite) -> String {
+        if let label = write.label { return label }
         let what: String = switch write.table {
         case "sets": "Logged set"
         case "session_exercises": "Session exercises"

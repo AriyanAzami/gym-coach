@@ -155,6 +155,9 @@ final class WatchSessionInbox {
         let insertedCount: Int
         let unmatchedSets: [WatchCompletedSet]
         let skippedSets: [WatchCompletedSet]
+        /// Watch sets whose number was already taken by a different phone set,
+        /// so they were added after the last set of their exercise.
+        let movedSets: [WatchCompletedSet]
 
         var allAccountedFor: Bool {
             unmatchedSets.isEmpty && skippedSets.isEmpty
@@ -171,6 +174,8 @@ final class WatchSessionInbox {
 
     private(set) var pendingSummaries: [WatchSessionSummary] = []
     private(set) var lastError: String?
+    /// Says when Watch sets were renumbered to go after the phone's own sets.
+    private(set) var lastNotice: String?
     @ObservationIgnored private var processedIDs: [String] = []
     @ObservationIgnored private var inFlightIDs: Set<String> = []
     @ObservationIgnored private var workoutsByDate: [String: WorkoutSummary] = [:]
@@ -234,6 +239,7 @@ final class WatchSessionInbox {
                !detail.exercises.isEmpty {
                 do {
                     let result = try await enqueueSets(from: summary, into: detail, store: store)
+                    lastNotice = Self.movedNotice(result.movedSets)
                     if result.allAccountedFor {
                         markProcessed(summary.id)
                         pendingSummaries.removeAll { $0.id == summary.id }
@@ -315,6 +321,7 @@ final class WatchSessionInbox {
 
         do {
             let result = try await enqueueSets(from: summary, into: detail, store: store)
+            lastNotice = Self.movedNotice(result.movedSets)
             if result.allAccountedFor {
                 markProcessed(summary.id)
                 pendingSummaries.removeAll { $0.id == summary.id }
@@ -390,24 +397,26 @@ final class WatchSessionInbox {
     ) async throws -> EnqueueResult {
         let sessionExerciseIDs = Set(detail.exercises.map(\.id))
         var existingIDs = Set(detail.sets.map(\.id))
-        var existingSlots = Set(detail.sets.map { "\($0.sessionExerciseID)|\($0.setNo)" })
-        var outboxSlotByID: [String: String] = [:]
+        var takenNumbers: [String: Set<Int>] = [:]
+        for set in detail.sets {
+            takenNumbers[set.sessionExerciseID, default: []].insert(set.setNo)
+        }
+        var outboxNumberByID: [String: (exercise: String, setNo: Int)] = [:]
 
         for write in await store.outbox.all where write.table == "sets" {
             switch write.action {
             case .insert:
                 for row in write.decodedBody([SetInsert].self) ?? [] {
                     guard sessionExerciseIDs.contains(row.sessionExerciseID) else { continue }
-                    let slotKey = "\(row.sessionExerciseID)|\(row.setNo)"
                     existingIDs.insert(row.id)
-                    existingSlots.insert(slotKey)
-                    outboxSlotByID[row.id] = slotKey
+                    takenNumbers[row.sessionExerciseID, default: []].insert(row.setNo)
+                    outboxNumberByID[row.id] = (row.sessionExerciseID, row.setNo)
                 }
             case .delete:
                 for id in write.rowIDs {
                     existingIDs.remove(id)
-                    if let slotKey = outboxSlotByID.removeValue(forKey: id) {
-                        existingSlots.remove(slotKey)
+                    if let taken = outboxNumberByID.removeValue(forKey: id) {
+                        takenNumbers[taken.exercise]?.remove(taken.setNo)
                     }
                 }
             case .update:
@@ -420,11 +429,13 @@ final class WatchSessionInbox {
             return $0.setNumber < $1.setNumber
         }
 
-        var inserts: [SetInsert] = []
+        var inserts: [(row: SetInsert, label: String)] = []
         var unmatchedSets: [WatchCompletedSet] = []
         var skippedSets: [WatchCompletedSet] = []
+        var movedSets: [WatchCompletedSet] = []
 
         for completed in sortedSets {
+            // The same id is the same set sent again: a true duplicate.
             if existingIDs.contains(completed.id) {
                 continue
             }
@@ -436,42 +447,63 @@ final class WatchSessionInbox {
                 skippedSets.append(completed)
                 continue
             }
-            let slotKey = "\(exercise.id)|\(completed.setNumber)"
-            if existingSlots.contains(slotKey) {
-                continue
+            let taken = takenNumbers[exercise.id] ?? []
+            var setNo = completed.setNumber
+            if taken.contains(setNo) {
+                // A different set already has this number; never overwrite it.
+                setNo = (taken.max() ?? 0) + 1
+                var moved = completed
+                moved.setNumber = setNo
+                movedSets.append(moved)
             }
             let insert = SetInsert(
                 id: completed.id,
                 sessionExerciseID: exercise.id,
-                setNo: completed.setNumber,
+                setNo: setNo,
                 weight: completed.weight,
                 unit: completed.unit ?? exercise.targetUnit,
                 reps: completed.reps,
                 partial: completed.partial
             )
-            inserts.append(insert)
+            inserts.append((row: insert, label: "Apple Watch set: \(completed.exerciseName), set \(setNo)"))
             existingIDs.insert(insert.id)
-            existingSlots.insert(slotKey)
+            takenNumbers[exercise.id, default: []].insert(setNo)
         }
 
+        // One write per set, so a set the database refuses fails alone and the
+        // others still land. All of them are saved to disk in one go.
         if !inserts.isEmpty {
-            let write = try PendingWrite.insert(
-                into: "sets",
-                inserts,
-                queuedAt: store.now(),
-                ownerUserID: store.currentUserID,
-                groupID: detail.session.id
-            )
-            let stamped = try await store.enqueue(write)
-            store.apply(stamped)
+            let writes = try inserts.map { pending in
+                try PendingWrite.insert(
+                    into: "sets",
+                    [pending.row],
+                    queuedAt: store.now(),
+                    ownerUserID: store.currentUserID,
+                    groupID: detail.session.id,
+                    label: pending.label
+                )
+            }
+            let stamped = try await store.enqueue(writes)
+            for write in stamped {
+                store.apply(write)
+            }
             store.flushSoon()
         }
 
         return EnqueueResult(
             insertedCount: inserts.count,
             unmatchedSets: unmatchedSets,
-            skippedSets: skippedSets
+            skippedSets: skippedSets,
+            movedSets: movedSets
         )
+    }
+
+    static func movedNotice(_ moved: [WatchCompletedSet]) -> String? {
+        switch moved.count {
+        case 0: nil
+        case 1: "1 Watch set was added after your phone sets."
+        default: "\(moved.count) Watch sets were added after your phone sets."
+        }
     }
 
     private func incompleteImportMessage(for result: EnqueueResult) -> String {

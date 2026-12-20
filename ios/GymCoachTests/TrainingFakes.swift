@@ -9,6 +9,7 @@ actor FakeServer {
     private var stored: [String: String] = [:]
     private var lostReplies = 0
     private var nextRejection: String?
+    private var rejectedRows: [String: String] = [:]
 
     /// The next write lands, but its reply never reaches the phone.
     func loseNextReply() {
@@ -19,11 +20,19 @@ actor FakeServer {
         nextRejection = message
     }
 
+    /// Every write that carries this row id is refused, as a constraint would.
+    func rejectRow(_ id: String, _ message: String) {
+        rejectedRows[id] = message
+    }
+
     func receive(_ write: PendingWrite) throws {
         received.append(write)
         if let message = nextRejection {
             nextRejection = nil
             throw WriteFailure.rejected(message)
+        }
+        for id in write.rowIDs {
+            if let message = rejectedRows[id] { throw WriteFailure.rejected(message) }
         }
         switch write.action {
         case .insert:

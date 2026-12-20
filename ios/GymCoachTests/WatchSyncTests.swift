@@ -209,11 +209,9 @@ final class WatchSyncTests: XCTestCase {
         XCTAssertEqual(store.detail?.sets.count, 2)
 
         let queued = await store.outbox.all
-        XCTAssertEqual(queued.count, 1)
-        XCTAssertEqual(queued[0].table, "sets")
-        XCTAssertEqual(queued[0].action, .insert)
-        XCTAssertEqual(queued[0].groupID, sessionID)
-        let insertedRows = try XCTUnwrap(queued[0].decodedBody([SetInsert].self))
+        XCTAssertEqual(queued.count, 2, "one outbox write per Watch set")
+        XCTAssertTrue(queued.allSatisfy { $0.table == "sets" && $0.action == .insert && $0.groupID == sessionID })
+        let insertedRows = queued.flatMap { $0.decodedBody([SetInsert].self) ?? [] }
         XCTAssertEqual(insertedRows.map(\.id), [
             "00000000-0000-4000-8000-00000000a001",
             "00000000-0000-4000-8000-00000000a002",
@@ -224,21 +222,33 @@ final class WatchSyncTests: XCTestCase {
         let resendOutcome = await inbox.receive(summary, store: store)
         XCTAssertEqual(resendOutcome, .alreadyHandled)
         let countAfterResend = await store.outbox.count
-        XCTAssertEqual(countAfterResend, 1)
+        XCTAssertEqual(countAfterResend, 2)
 
-        // Even a new summary ID carrying already-logged set numbers must not duplicate.
+        // A new summary whose sets reuse the same set ids is still a duplicate.
+        var sameSetIDs = summary
+        sameSetIDs.id = "watch-run-1-again"
+        let sameSetsOutcome = await inbox.receive(sameSetIDs, store: store)
+        XCTAssertEqual(sameSetsOutcome, .imported(insertedCount: 0, sessionID: sessionID))
+        let countAfterSameSets = await store.outbox.count
+        XCTAssertEqual(countAfterSameSets, 2)
+
+        // Different sets at already-taken numbers are added after them, never dropped.
         var differentID = summary
         differentID.id = "watch-run-2"
         differentID.completedSets[0].id = "00000000-0000-4000-8000-00000000b001"
         differentID.completedSets[1].id = "00000000-0000-4000-8000-00000000b002"
         let overlapOutcome = await inbox.receive(differentID, store: store)
-        XCTAssertEqual(overlapOutcome, .imported(insertedCount: 0, sessionID: sessionID))
-        let countAfterOverlap = await store.outbox.count
-        XCTAssertEqual(countAfterOverlap, 1)
+        XCTAssertEqual(overlapOutcome, .imported(insertedCount: 2, sessionID: sessionID))
+        let afterOverlap = await store.outbox.all
+        XCTAssertEqual(afterOverlap.count, 4)
+        let appended = afterOverlap.flatMap { $0.decodedBody([SetInsert].self) ?? [] }
+            .filter { $0.id.hasSuffix("b001") || $0.id.hasSuffix("b002") }
+        XCTAssertEqual(appended.map(\.setNo), [3, 4])
+        XCTAssertEqual(inbox.lastNotice, "2 Watch sets were added after your phone sets.")
 
         await store.flush()
         let serverSetRows = await backend.server.rowCount(in: "sets")
-        XCTAssertEqual(serverSetRows, 2)
+        XCTAssertEqual(serverSetRows, 4)
     }
 
     @MainActor
@@ -395,7 +405,7 @@ final class WatchSyncTests: XCTestCase {
         XCTAssertTrue(outcomes.contains(.alreadyHandled))
         XCTAssertEqual(store.detail?.sets.count, 2)
         let queued = await store.outbox.all
-        XCTAssertEqual(queued.count, 1)
+        XCTAssertEqual(queued.count, 2)
         XCTAssertTrue(inbox.hasDurablyRecorded(summary.id))
 
         await store.flush()
