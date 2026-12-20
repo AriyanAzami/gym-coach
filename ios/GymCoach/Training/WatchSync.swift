@@ -296,6 +296,10 @@ final class WatchSessionInbox {
             lastError = "This Apple Watch workout was kept for another account, so it was not imported into this one."
             return 0
         }
+        if owners[summaryID] == nil, let user = store.currentUserID {
+            owners[summaryID] = user
+            save()
+        }
         inFlightIDs.insert(summaryID)
         defer { inFlightIDs.remove(summaryID) }
         lastError = nil

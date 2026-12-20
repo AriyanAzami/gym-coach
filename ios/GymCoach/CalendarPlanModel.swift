@@ -14,6 +14,12 @@ struct ProposalRow: Identifiable, Hashable {
         self.isSelected = isSelected
     }
 
+    /// The database id this row is saved under. It stays the same across
+    /// Save taps, so a save whose reply was lost is recognised next time.
+    var rowID: String {
+        id.uuidString.lowercased()
+    }
+
     func insert() throws -> AvailabilityInsert {
         if window.kind == .busy && markedNoTraining {
             return try AvailabilityInsert(
@@ -21,10 +27,11 @@ struct ProposalRow: Identifiable, Hashable {
                 endsOn: window.endsOn,
                 sessionsPerWeek: nil,
                 maxSessionMin: nil,
-                reason: window.reason
+                reason: window.reason,
+                id: rowID
             )
         }
-        return try AvailabilityInsert(confirmed: window)
+        return try AvailabilityInsert(confirmed: window, id: rowID)
     }
 
     /// Why this row cannot be saved as it stands, or nil when it can.
@@ -254,15 +261,18 @@ final class CalendarPlanModel {
             let rest = makeREST(token.accessToken)
             existing = try await rest.availability(overlapping: recheckRange(for: chosen))
 
-            let accepted = chosen.filter { overlapping($0).isEmpty }
-            let refused = chosen.count - accepted.count
+            let storedIDs = Set(existing.map(\.id))
+            let landed = chosen.filter { storedIDs.contains($0.rowID) }
+            let unsaved = chosen.filter { !storedIDs.contains($0.rowID) }
+            let accepted = unsaved.filter { overlapping($0).isEmpty }
+            let refused = unsaved.count - accepted.count
             let inserts = try accepted.map { try $0.insert() }
             let saved = try await rest.insertAvailability(inserts)
-            let savedIDs = Set(accepted.map(\.id))
+            let savedIDs = Set((accepted + landed).map(\.id))
             rows.removeAll { savedIDs.contains($0.id) }
             existing += saved
-            if !inserts.isEmpty {
-                savedCount = inserts.count
+            if !savedIDs.isEmpty {
+                savedCount = savedIDs.count
                 onSaved()
             }
             if refused > 0 {

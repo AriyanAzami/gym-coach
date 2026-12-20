@@ -189,7 +189,9 @@ extension SupabaseREST {
                 return .rejected(text)
             }
             return .retryable(text)
-        case .transport(let message), .decoding(let message):
+        case .transport(let message):
+            return .offline(message)
+        case .decoding(let message):
             return .retryable(message)
         case .invalidResponse:
             return .retryable("the server sent no HTTP response")

@@ -98,4 +98,27 @@ final class WatchInboxAccountTests: XCTestCase {
         let inbox = WatchSessionInbox(fileURL: file)
         XCTAssertEqual(inbox.pending(for: otherID).map(\.id), [summary.id])
     }
+
+    @MainActor
+    func testAnUnownedSummaryBelongsToTheFirstAccountThatTriesToImportIt() async throws {
+        let file = FileManager.default.temporaryDirectory
+            .appending(path: "watch-inbox-\(UUID().uuidString)")
+            .appending(path: "inbox.json")
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        struct Legacy: Encodable {
+            var pending: [WatchSessionSummary]
+            var processedIDs: [String]
+            var workoutsByDate: [String: WorkoutSummary]
+        }
+        var earlier = summary
+        earlier.date = F.today.adding(days: -2)
+        try JSONEncoder().encode(Legacy(pending: [earlier], processedIDs: [], workoutsByDate: [:])).write(to: file)
+
+        let inbox = WatchSessionInbox(fileURL: file)
+        let (_, ownerStore) = await signedIn(ownerID)
+        let inserted = await inbox.confirm(earlier.id, today: TodayModel(store: ownerStore), store: ownerStore)
+        XCTAssertEqual(inserted, 0)
+        XCTAssertEqual(inbox.pending(for: ownerID).map(\.id), [earlier.id])
+        XCTAssertEqual(inbox.pending(for: otherID), [])
+    }
 }

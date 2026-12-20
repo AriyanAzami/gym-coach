@@ -711,7 +711,7 @@ export function deloadAsked({ jobs, now }) {
 
 /* Epley estimate, rounded to 0.1; a single is the load itself. */
 export function estimatedOneRepMax(load, reps) {
-  if (typeof load !== 'number' || typeof reps !== 'number' || !Number.isFinite(load)
+  if (typeof load !== 'number' || typeof reps !== 'number' || !Number.isFinite(load) || !Number.isFinite(reps)
       || load <= 0 || reps <= 0) return null;
   const raw = reps === 1 ? load : load * (1 + reps / 30);
   return Math.round(raw * 10) / 10;

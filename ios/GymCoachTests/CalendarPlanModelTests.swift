@@ -289,6 +289,36 @@ final class CalendarPlanModelTests: XCTestCase {
     }
 
     @MainActor
+    func testASaveWhoseReplyWasLostIsRecognisedOnTheNextTap() async throws {
+        let transport = RecordingTransport([TestData.json("[]"), TestData.json("[]"),
+                                            TestData.json(#"{"message":"upstream timeout"}"#, status: 504)])
+        let saves = Box(0)
+        let model = makeModel(transport: transport, saves: saves)
+        await configure(model)
+        await model.findWindows()
+        model.rows[1].isSelected = false
+        model.rows[2].isSelected = false
+        let rowID = model.rows[0].rowID
+
+        await model.saveSelected()
+        XCTAssertNil(model.savedCount)
+        let lastRequest = await transport.requests.last
+        let firstPost = try XCTUnwrap(lastRequest)
+        XCTAssertEqual(try TestData.bodyRows(firstPost).map { $0["id"] as? String }, [rowID])
+
+        let landed = #"[{"id":"\#(rowID)","starts_on":"2026-03-04","ends_on":"2026-03-04","sessions_per_week":null,"max_session_min":null,"reason":"Exam: statistics"}]"#
+        await transport.enqueue(TestData.json(landed))
+        await model.saveSelected()
+
+        let requests = await transport.requests
+        XCTAssertEqual(requests.map(\.method), ["GET", "GET", "POST", "GET"])
+        XCTAssertNil(model.message)
+        XCTAssertEqual(model.savedCount, 1)
+        XCTAssertEqual(saves.value, 1)
+        XCTAssertEqual(model.rows.map(\.window.startsOn), [TestData.day("2026-03-09"), TestData.day("2026-03-12")])
+    }
+
+    @MainActor
     func testSignedOutShowsMessageAndProposesNothing() async {
         let transport = RecordingTransport()
         let model = makeModel(transport: transport, tokenProvider: { throw SessionBridgeError.signedOut })

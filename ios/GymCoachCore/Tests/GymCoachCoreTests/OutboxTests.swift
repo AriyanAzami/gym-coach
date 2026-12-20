@@ -154,6 +154,21 @@ final class OutboxTests: XCTestCase {
         XCTAssertEqual(head?.lastError, "JWT expired")
     }
 
+    func testAWorkoutLoggedWithoutSignalNeverCountsTowardTheAttemptLimit() async throws {
+        let log = SendLog(failing: ["a": .offline("The Internet connection appears to be offline.")])
+        let outbox = Outbox(fileURL: nil, maxAttempts: 2)
+        try await outbox.enqueue(try setWrite("a"))
+        try await outbox.enqueue(try setWrite("b", setNo: 2))
+
+        for _ in 0..<12 {
+            let result = await outbox.flush { try await log.send($0) }
+            XCTAssertEqual(result, Outbox.FlushResult(sent: 0, failed: 0, kept: 2))
+        }
+        let head = await outbox.all.first
+        XCTAssertEqual(head?.failed, false)
+        XCTAssertEqual(head?.attempts, 0)
+    }
+
     func testAnOutboxFileFromVersion100StillLoads() async throws {
         let file = temporaryFile()
         try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)

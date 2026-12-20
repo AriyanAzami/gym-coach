@@ -119,6 +119,8 @@ final class SupabaseRESTTests: XCTestCase {
         } catch {
             XCTAssertEqual(error as? SupabaseError, .http(status: 409, code: "23505", message: "duplicate key value violates unique constraint"))
         }
+        let methods = await fake.requests.map(\.method)
+        XCTAssertEqual(methods, ["POST", "GET"])
     }
 
     func testEmptyInsertsSendNothing() async throws {

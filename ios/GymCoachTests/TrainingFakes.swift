@@ -44,7 +44,7 @@ actor FakeServer {
         }
         if lostReplies > 0 {
             lostReplies -= 1
-            throw WriteFailure.retryable("The network connection was lost.")
+            throw WriteFailure.offline("The network connection was lost.")
         }
     }
 

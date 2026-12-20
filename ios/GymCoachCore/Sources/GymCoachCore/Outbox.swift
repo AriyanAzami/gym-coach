@@ -178,9 +178,12 @@ public enum WriteFailure: Error, Hashable, Sendable {
     /// The database will reject it however often it is sent. It is kept and
     /// marked failed, and the writes behind it still go.
     case rejected(String)
-    /// The network or a timeout. The flush stops, so no later write can
+    /// A server error or a timeout. The flush stops, so no later write can
     /// overtake it, until the write has failed `maxAttempts` times.
     case retryable(String)
+    /// No connection. The flush stops and the attempt is not counted, so a
+    /// workout logged without signal never turns into failed writes.
+    case offline(String)
     /// Signed out or an expired token. The flush stops and the attempt is not
     /// counted, so waiting for sign-in never turns a write into a failure.
     case unauthorized(String)
@@ -358,7 +361,7 @@ public actor Outbox {
                     result.kept = items.count
                     return result
                 }
-            case .unauthorized(let message)?:
+            case .unauthorized(let message)?, .offline(let message)?:
                 mark(next.qid, error: message, failed: false, counts: false)
                 try? save()
                 result.kept = items.count

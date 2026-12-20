@@ -155,6 +155,7 @@ final class TrainingRESTTests: XCTestCase {
             case .rejected: "rejected"
             case .retryable: "retryable"
             case .unauthorized: "unauthorized"
+            case .offline: "offline"
             }
         }
         XCTAssertEqual(kind(.unauthorized(message: "JWT expired")), "unauthorized")
@@ -166,7 +167,7 @@ final class TrainingRESTTests: XCTestCase {
         XCTAssertEqual(kind(.http(status: 403, code: "42501", message: "row-level security")), "rejected")
         XCTAssertEqual(kind(.http(status: 503, code: nil, message: nil)), "retryable")
         XCTAssertEqual(kind(.http(status: 502, code: "PGRST000", message: "no connection")), "retryable")
-        XCTAssertEqual(kind(.transport("offline")), "retryable")
+        XCTAssertEqual(kind(.transport("offline")), "offline")
     }
 
     func testAnUnknownClientErrorCodeIsRejectedSoItCannotHoldTheQueue() {
@@ -175,6 +176,7 @@ final class TrainingRESTTests: XCTestCase {
             case .rejected: "rejected"
             case .retryable: "retryable"
             case .unauthorized: "unauthorized"
+            case .offline: "offline"
             }
         }
         XCTAssertEqual(kind(.http(status: 400, code: "42703", message: "column does not exist")), "rejected")

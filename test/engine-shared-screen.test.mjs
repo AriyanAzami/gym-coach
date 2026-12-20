@@ -33,4 +33,6 @@ test('estimatedOneRepMax is null for non-positive or missing input', () => {
   assert.equal(estimatedOneRepMax(50, 0), null);
   assert.equal(estimatedOneRepMax(null, 5), null);
   assert.equal(estimatedOneRepMax(50, null), null);
+  assert.equal(estimatedOneRepMax(50, NaN), null);
+  assert.equal(estimatedOneRepMax(50, Infinity), null);
 });
