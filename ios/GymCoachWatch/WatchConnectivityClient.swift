@@ -96,7 +96,7 @@ final class WatchConnectivityClient {
             onPlanReceived(plan)
         case .sessionAcknowledged(let summaryID):
             onSummaryAcknowledged(summaryID)
-        case .workoutFinished, .sessionCompleted, .requestPlan:
+        case .sessionCompleted, .requestPlan:
             break
         }
     }

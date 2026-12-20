@@ -136,7 +136,8 @@ final class ProgressModel {
             rows: rows,
             range: liftRange,
             today: store.today,
-            fallbackUnit: fallbackUnit
+            fallbackUnit: fallbackUnit,
+            engine: store.engine
         )
     }
 

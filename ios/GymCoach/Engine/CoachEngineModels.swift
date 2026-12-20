@@ -133,9 +133,10 @@ extension CoachEngine {
         var status: String
         var createdAt: String?
         var finishedAt: String?
+        var instructions: String? = nil
 
         enum CodingKeys: String, CodingKey {
-            case kind, status
+            case kind, status, instructions
             case createdAt = "created_at"
             case finishedAt = "finished_at"
         }
@@ -287,6 +288,17 @@ extension CoachEngine {
         try call("deloadDue", DeloadArguments(liftState: liftState, sessions: sessions, activeBlock: activeBlock, rules: rules, today: today))
     }
 
+    /// Whether a deload job was asked for recently. The marker text and the
+    /// window live in engine.js, shared with the web app's Today screen.
+    func deloadAsked(jobs: [Job], now: Date) throws -> Bool {
+        try call("deloadAsked", DeloadAskedArguments(jobs: jobs, now: now.timeIntervalSince1970 * 1000))
+    }
+
+    /// Epley estimate rounded to 0.1, nil for a non-positive load or reps.
+    func estimatedOneRepMax(load: Double, reps: Int) throws -> Double? {
+        try call("estimatedOneRepMax", load, reps)
+    }
+
     func volumeVsTarget(weeklyVolume: [WeeklyVolumeRow], rules: JSONValue) throws -> [VolumeRow] {
         try call("volumeVsTarget", VolumeArguments(weeklyVolume: weeklyVolume, rules: rules))
     }
@@ -323,6 +335,11 @@ private struct CompletionArguments: Encodable {
     let slotCount: Int
     let loggedSlotPositions: [Int]
     let rules: JSONValue
+}
+
+private struct DeloadAskedArguments: Encodable {
+    let jobs: [CoachEngine.Job]
+    let now: Double
 }
 
 private struct CheckinArguments: Encodable {

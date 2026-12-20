@@ -28,6 +28,7 @@ final class ProgressAnalyticsTests: XCTestCase {
     // MARK: - Lift chart data shaping
 
     func testLiftExposuresCollapseSetsPerSessionAndComputeEpley1RM() throws {
+        let engine = try CoachEngine()
         let rows = [
             LiftHistoryRow(sessionID: "s1", date: TestData.day("2026-01-10"), exerciseID: "ex-1", setNo: 1, weight: 80, unit: .kg, reps: 8),
             LiftHistoryRow(sessionID: "s1", date: TestData.day("2026-01-10"), exerciseID: "ex-1", setNo: 2, weight: 85, unit: .kg, reps: 6),
@@ -35,7 +36,7 @@ final class ProgressAnalyticsTests: XCTestCase {
             LiftHistoryRow(sessionID: "s2", date: TestData.day("2026-01-24"), exerciseID: "ex-1", setNo: 1, weight: 90, unit: .kg, reps: 1),
         ]
 
-        let exposures = LiftChartBuilder.exposures(from: rows)
+        let exposures = LiftChartBuilder.exposures(from: rows, engine: engine)
         XCTAssertEqual(exposures.count, 2)
 
         // Session 1: top weight is 90, but full-set e1RM ignores the partial set (85 * (1 + 6/30) = 102.0 vs 80 * (1 + 8/30) = 101.3).
@@ -50,7 +51,8 @@ final class ProgressAnalyticsTests: XCTestCase {
         XCTAssertEqual(exposures[1].estimated1RM, 90.0)
     }
 
-    func testLiftSummaryFiltersByRangeAndComputesDeltas() {
+    func testLiftSummaryFiltersByRangeAndComputesDeltas() throws {
+        let engine = try CoachEngine()
         let today = TestData.day("2026-04-01")
         let rows = [
             LiftHistoryRow(sessionID: "old", date: TestData.day("2025-11-01"), exerciseID: "ex-1", setNo: 1, weight: 100, unit: .lb, reps: 8),
@@ -58,23 +60,24 @@ final class ProgressAnalyticsTests: XCTestCase {
             LiftHistoryRow(sessionID: "new", date: TestData.day("2026-03-28"), exerciseID: "ex-1", setNo: 1, weight: 120, unit: .lb, reps: 8),
         ]
 
-        let all = LiftChartBuilder.summarize(rows: rows, range: .all, today: today)
+        let all = LiftChartBuilder.summarize(rows: rows, range: .all, today: today, engine: engine)
         XCTAssertEqual(all.exposures.count, 3)
         XCTAssertEqual(all.bestWeight, 120)
         XCTAssertEqual(all.weightDelta, 20)
         XCTAssertEqual(all.unit, .lb)
 
-        let recent = LiftChartBuilder.summarize(rows: rows, range: .weeks8, today: today)
+        let recent = LiftChartBuilder.summarize(rows: rows, range: .weeks8, today: today, engine: engine)
         XCTAssertEqual(recent.exposures.map(\.sessionID), ["mid", "new"])
         XCTAssertEqual(recent.weightDelta, 10)
     }
 
-    func testLiftExposuresNormalizeMixedUnitsToLatestUnit() {
+    func testLiftExposuresNormalizeMixedUnitsToLatestUnit() throws {
+        let engine = try CoachEngine()
         let rows = [
             LiftHistoryRow(sessionID: "s1", date: TestData.day("2026-02-01"), exerciseID: "ex-1", setNo: 1, weight: 100, unit: .lb, reps: 5),
             LiftHistoryRow(sessionID: "s2", date: TestData.day("2026-02-08"), exerciseID: "ex-1", setNo: 1, weight: 50, unit: .kg, reps: 5),
         ]
-        let exposures = LiftChartBuilder.exposures(from: rows)
+        let exposures = LiftChartBuilder.exposures(from: rows, engine: engine)
         XCTAssertEqual(exposures.map(\.unit), [.kg, .kg])
         XCTAssertEqual(exposures[0].topWeight, 45.36, accuracy: 0.001)
         XCTAssertEqual(exposures[1].topWeight, 50)
@@ -119,25 +122,27 @@ final class ProgressAnalyticsTests: XCTestCase {
 
     // MARK: - Body weight trend & smoothing parity with web
 
-    func testWeightPointsMatchesWebDedupAndUnitConversion() {
+    func testWeightPointsMatchesWebDedupAndUnitConversion() throws {
+        let engine = try CoachEngine()
         let metrics = [
             BodyMetricRow(date: TestData.day("2026-11-04"), weight: 92.2, unit: .kg),
             BodyMetricRow(date: TestData.day("2026-11-12"), weight: 100, unit: .lb),
             BodyMetricRow(date: TestData.day("2026-11-12"), weight: 50, unit: .kg),
             BodyMetricRow(date: TestData.day("2026-11-13"), weight: nil, unit: nil),
         ]
-        let points = BodyTrendBuilder.weightPoints(bodyMetrics: metrics, bodyTrend: [], unit: .kg)
+        let points = BodyTrendBuilder.weightPoints(bodyMetrics: metrics, bodyTrend: [], unit: .kg, engine: engine)
         XCTAssertEqual(points.map(\.date), [TestData.day("2026-11-04"), TestData.day("2026-11-12")])
         XCTAssertEqual(points[0].value, 92.2, accuracy: 0.001)
         XCTAssertEqual(points[1].value, 45.36, accuracy: 0.001)
     }
 
-    func testWeightPointsFallsBackToBodyTrendWhenBodyMetricsEmpty() {
+    func testWeightPointsFallsBackToBodyTrendWhenBodyMetricsEmpty() throws {
+        let engine = try CoachEngine()
         let trend = [
             BodyTrendRow(weekStart: TestData.day("2026-11-02"), avgWeight: 70.4, unit: .kg, entries: 3, rate3w: 0.13),
             BodyTrendRow(weekStart: TestData.day("2026-10-12"), avgWeight: 70.0, unit: .kg, entries: 2, rate3w: nil),
         ]
-        let points = BodyTrendBuilder.weightPoints(bodyMetrics: [], bodyTrend: trend, unit: .kg)
+        let points = BodyTrendBuilder.weightPoints(bodyMetrics: [], bodyTrend: trend, unit: .kg, engine: engine)
         XCTAssertEqual(points.map(\.date), [TestData.day("2026-10-12"), TestData.day("2026-11-02")])
         XCTAssertEqual(points.map(\.value), [70.0, 70.4])
     }
@@ -275,8 +280,8 @@ final class ProgressAnalyticsTests: XCTestCase {
         XCTAssertNil(model.bodyData.average)
         XCTAssertTrue(model.filteredHistoryItems.isEmpty)
 
-        XCTAssertTrue(LiftChartBuilder.exposures(from: []).isEmpty)
-        XCTAssertEqual(LiftChartBuilder.summarize(rows: [], range: .all, today: F.today), .empty)
+        XCTAssertTrue(LiftChartBuilder.exposures(from: [], engine: nil).isEmpty)
+        XCTAssertEqual(LiftChartBuilder.summarize(rows: [], range: .all, today: F.today, engine: nil), .empty)
         XCTAssertTrue(VolumeSummaryBuilder.build(weeklyVolume: [], rules: nil, engine: nil, today: F.today).isEmpty)
         XCTAssertTrue(BodyTrendBuilder.smoothed(points: []).isEmpty)
         XCTAssertNil(BodyTrendBuilder.linearTrend(points: []))

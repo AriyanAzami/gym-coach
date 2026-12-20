@@ -6,7 +6,6 @@ import Foundation
 /// under `payloadKey`.
 public enum WatchMessage: Hashable, Sendable, Codable {
     case todayPlan(PlanSummary)
-    case workoutFinished(WorkoutSummary)
     case sessionCompleted(WatchSessionSummary)
     case sessionAcknowledged(String)
     case requestPlan
@@ -14,18 +13,17 @@ public enum WatchMessage: Hashable, Sendable, Codable {
     public static let payloadKey = "gymcoach"
 
     private enum CodingKeys: String, CodingKey {
-        case type, plan, workout, session, summaryID
+        case type, plan, session, summaryID
     }
 
     private enum Kind: String, Codable {
-        case todayPlan, workoutFinished, sessionCompleted, sessionAcknowledged, requestPlan
+        case todayPlan, sessionCompleted, sessionAcknowledged, requestPlan
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         switch try c.decode(Kind.self, forKey: .type) {
         case .todayPlan: self = .todayPlan(try c.decode(PlanSummary.self, forKey: .plan))
-        case .workoutFinished: self = .workoutFinished(try c.decode(WorkoutSummary.self, forKey: .workout))
         case .sessionCompleted: self = .sessionCompleted(try c.decode(WatchSessionSummary.self, forKey: .session))
         case .sessionAcknowledged: self = .sessionAcknowledged(try c.decode(String.self, forKey: .summaryID))
         case .requestPlan: self = .requestPlan
@@ -38,9 +36,6 @@ public enum WatchMessage: Hashable, Sendable, Codable {
         case .todayPlan(let plan):
             try c.encode(Kind.todayPlan, forKey: .type)
             try c.encode(plan, forKey: .plan)
-        case .workoutFinished(let workout):
-            try c.encode(Kind.workoutFinished, forKey: .type)
-            try c.encode(workout, forKey: .workout)
         case .sessionCompleted(let session):
             try c.encode(Kind.sessionCompleted, forKey: .type)
             try c.encode(session, forKey: .session)

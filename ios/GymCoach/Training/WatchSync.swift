@@ -220,11 +220,6 @@ final class WatchSessionInbox {
         workoutsByDate[date.description]
     }
 
-    func recordWorkoutOnly(_ summary: WorkoutSummary, for date: LocalDate) {
-        workoutsByDate[date.description] = summary
-        save()
-    }
-
     /// True once `summaryID` is no longer in-flight and has been durably stored
     /// as either processed or pending on disk.
     func hasDurablyRecorded(_ summaryID: String) -> Bool {
@@ -704,9 +699,6 @@ final class WatchSync {
             if inbox.hasDurablyRecorded(summary.id) {
                 acknowledgeOnWatch(summary.id)
             }
-            return nil
-        case .workoutFinished(let workout):
-            inbox.recordWorkoutOnly(workout, for: training.today)
             return nil
         case .todayPlan, .sessionAcknowledged:
             return nil

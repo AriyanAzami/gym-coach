@@ -95,9 +95,6 @@ struct TodayState: Equatable {
 /// What Today shows, worked out from the loaded rows. Every number in it comes
 /// from the engine with the rules document.
 enum TodayPlanner {
-    static let deloadMarker = "Deload week:"
-    static let deloadJobWindow: TimeInterval = 7 * 86_400
-
     static func state(data: TrainingData, engine: CoachEngine, today: LocalDate, now: Date, timeZone: TimeZone) -> TodayState {
         var state = TodayState(content: .loading)
         state.openSession = data.sessions.first { $0.date == today && $0.isOpen }
@@ -200,12 +197,17 @@ enum TodayPlanner {
     /// `deloadReasons` in screens-today.js.
     static func deloadReasons(data: TrainingData, rules: JSONValue, engine: CoachEngine, today: LocalDate, now: Date) -> [CoachEngine.DeloadReason] {
         if let name = data.activeBlock?.name, name.range(of: "deload", options: .caseInsensitive) != nil { return [] }
-        let asked = data.jobs.contains { job in
-            guard (job.instructions ?? "").contains(deloadMarker), job.status != "failed",
-                  let created = Timestamp.parse(job.createdAt) else { return false }
-            return now.timeIntervalSince(created) < deloadJobWindow
+        // created_at is rewritten without fractional seconds, which JavaScriptCore's Date.parse may refuse.
+        let jobs = data.jobs.map { job in
+            CoachEngine.Job(
+                kind: job.kind,
+                status: job.status,
+                createdAt: Timestamp.parse(job.createdAt).map { ISO8601DateFormatter().string(from: $0) },
+                finishedAt: job.finishedAt,
+                instructions: job.instructions
+            )
         }
-        if asked { return [] }
+        if (try? engine.deloadAsked(jobs: jobs, now: now)) == true { return [] }
         let sessions = data.sessions.map { CoachEngine.Session(date: $0.date, kind: $0.kind, status: $0.status, effort: $0.effort) }
         let status = try? engine.deloadDue(liftState: data.liftState, sessions: sessions, activeBlock: block(data), rules: rules, today: today)
         return status?.reasons ?? []
