@@ -39,7 +39,7 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 40
     env:
-      DEST: platform=iOS Simulator,name=iPhone 17,OS=latest
+      DEST: platform=iOS Simulator,name=iPhone 17 Pro Max,OS=latest
     steps:
       - uses: actions/checkout@v4
       - name: Compile the iPhone app, Watch app, widget and tests
