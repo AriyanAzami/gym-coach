@@ -87,6 +87,17 @@ test('errors are sorted into landed, rejected, auth and transient', () => {
   assert.deepEqual(classifyError({ code: '', message: 'JWT expired', status: 401 }, 'update'), { kind: 'auth' });
   assert.deepEqual(classifyError({ message: 'Failed to fetch' }, 'insert'), { kind: 'transient' });
   assert.deepEqual(classifyError({ name: 'AbortError', message: 'aborted' }, 'insert'), { kind: 'transient' });
+  assert.deepEqual(classifyError({ code: '42703', status: 400 }, 'insert'), { kind: 'permanent' });
+  assert.deepEqual(classifyError({ code: '42P01', status: 404 }, 'insert'), { kind: 'permanent' });
+  assert.deepEqual(classifyError({ code: 'P0001', status: 400 }, 'insert'), { kind: 'permanent' });
+  assert.deepEqual(classifyError({ status: 418 }, 'insert'), { kind: 'permanent' });
+  assert.deepEqual(classifyError({ status: 408 }, 'insert'), { kind: 'transient' });
+  assert.deepEqual(classifyError({ status: 429 }, 'insert'), { kind: 'transient' });
+  assert.deepEqual(classifyError({ status: 500 }, 'insert'), { kind: 'transient' });
+  assert.deepEqual(classifyError({ status: 503 }, 'insert'), { kind: 'transient' });
+  assert.deepEqual(classifyError({ message: 'Failed to fetch', status: 0 }, 'insert'), { kind: 'transient' });
+  assert.deepEqual(classifyError({ status: 401 }, 'update'), { kind: 'auth' });
+  assert.deepEqual(classifyError({ code: '23505', status: 409 }, 'insert'), { kind: 'duplicate' });
 });
 
 test('every inserted row gets an id before it leaves the phone', () => {
