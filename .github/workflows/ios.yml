@@ -1,0 +1,63 @@
+name: ios
+
+# Compiles the iPhone and Watch apps and runs their tests on a simulator. The
+# app bundles app/js/engine.js, so a change there runs this too. This workflow
+# holds no secrets and signs nothing for a device.
+
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - 'ios/**'
+      - 'app/js/engine.js'
+      - '.github/workflows/ios.yml'
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  core:
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile
+        working-directory: ios/GymCoachCore
+        run: swift build --build-tests
+      - name: Test
+        working-directory: ios/GymCoachCore
+        run: swift test --skip-build
+
+  app:
+    runs-on: macos-26
+    timeout-minutes: 40
+    env:
+      DEST: platform=iOS Simulator,name=iPhone 17 Pro Max,OS=latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile the iPhone app, Watch app, widget and tests
+        working-directory: ios
+        run: >
+          xcodebuild build-for-testing -quiet
+          -project GymCoach.xcodeproj -scheme GymCoach
+          -destination "$DEST" -derivedDataPath "$RUNNER_TEMP/dd"
+      - name: Test
+        working-directory: ios
+        run: >
+          xcodebuild test-without-building -quiet
+          -project GymCoach.xcodeproj -scheme GymCoach
+          -destination "$DEST" -derivedDataPath "$RUNNER_TEMP/dd"
+          -resultBundlePath "$RUNNER_TEMP/tests.xcresult"
+      - name: Test summary
+        if: always()
+        run: |
+          if [ -d "$RUNNER_TEMP/tests.xcresult" ]; then
+            xcrun xcresulttool get test-results summary --path "$RUNNER_TEMP/tests.xcresult" --compact
+          fi

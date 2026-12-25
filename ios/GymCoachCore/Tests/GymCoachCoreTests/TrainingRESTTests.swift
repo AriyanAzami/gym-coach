@@ -57,7 +57,7 @@ final class TrainingRESTTests: XCTestCase {
         XCTAssertEqual(TableQuery.activeBlock.items.map { "\($0.0)=\($0.1)" },
                        ["select=id,name,starts_on,created_at", "status=eq.active", "limit=1"])
         XCTAssertEqual(TableQuery.weeklyVolume(weekStart: Fixture.day("2026-03-02")).items.map { "\($0.0)=\($0.1)" },
-                       ["select=week_start,muscle,total_sets", "week_start=eq.2026-03-02"])
+                       ["select=week_start,muscle,direct_sets,indirect_sets,total_sets", "week_start=eq.2026-03-02"])
         XCTAssertEqual(TableQuery.lastCheckin.items.map { "\($0.0)=\($0.1)" }.filter { !$0.hasPrefix("select=") },
                        ["kind=eq.checkin", "status=eq.done", "order=created_at.desc", "limit=1"])
     }
