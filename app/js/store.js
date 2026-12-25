@@ -431,16 +431,21 @@ export async function uploadSessionShots(sessionId, files) {
 /* What a failed write means for the queue. "duplicate" on an insert is checked
    against the row's own id, because a replay after a lost response looks
    exactly like that. "auth" is an expired session, which a token refresh fixes.
-   "permanent" is a row the database will reject however often it is sent.
-   Anything else, including a timeout, is the network. */
+   "permanent" is a row the database will reject however often it is sent:
+   bad data, a broken rule, or any HTTP 4xx except 408 and 429, which ask for
+   another try. Anything else, including a timeout, is the network. */
 export function classifyError(error, action) {
   const code = String(error?.code ?? '');
   const message = String(error?.message ?? '');
-  if (code === 'PGRST301' || code === 'PGRST303' || error?.status === 401 || /\bjwt\b/i.test(message)) {
+  const status = error?.status;
+  if (code === 'PGRST301' || code === 'PGRST303' || status === 401 || /\bjwt\b/i.test(message)) {
     return { kind: 'auth' };
   }
   if (code === '23505' && action === 'insert') return { kind: 'duplicate' };
   if (/^(22|23)/.test(code) || /^PGRST[12]\d\d$/.test(code) || ['42501', '400', '403'].includes(code)) {
+    return { kind: 'permanent' };
+  }
+  if (typeof status === 'number' && status >= 400 && status <= 499 && status !== 408 && status !== 429) {
     return { kind: 'permanent' };
   }
   return { kind: 'transient' };
