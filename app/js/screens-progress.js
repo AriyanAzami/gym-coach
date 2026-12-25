@@ -6,7 +6,7 @@ import * as store from './store.js';
 import { h, cleanText, fmtLoad, fmtDate, toast, sheet, closeSheet } from './ui.js';
 import { nav } from './nav.js';
 import { line, bars, weightChart } from './charts.js';
-import { volumeVsTarget, ymd, isoWeekStart, addDays, toUnit } from './engine.js';
+import { volumeVsTarget, ymd, isoWeekStart, addDays, toUnit, estimatedOneRepMax } from './engine.js';
 
 const nameOf = (id) => (store.state.exercises ?? []).find((e) => e.id === id)?.name ?? 'Unknown exercise';
 
@@ -15,6 +15,11 @@ const RANGES = [
   { key: '16w', label: '16W', days: 112 },
   { key: '6m', label: '6M', days: 182 },
   { key: 'all', label: 'All', days: null },
+];
+
+const LIFT_METRICS = [
+  { key: 'load', label: 'Top load' },
+  { key: 'e1rm', label: 'Est. 1RM' },
 ];
 
 const BODY_RANGES = [
@@ -29,6 +34,7 @@ const BODY_RANGES = [
 let currentState = {
   exerciseId: null,
   range: 'all',
+  liftMetric: 'load',
   month: null,
   bodyUnit: 'kg',
   bodyRange: 'all',
@@ -42,19 +48,71 @@ const loggedLifts = () => (store.state.liftState ?? [])
   .map((s) => ({ id: s.exercise_id, name: nameOf(s.exercise_id) }))
   .sort((a, b) => a.name.localeCompare(b.name));
 
+const isUnit = (u) => u === 'lb' || u === 'kg';
+
+function latestUnit(rows, fallbackUnit) {
+  const sorted = [...(rows ?? [])].sort((a, b) => (
+    String(a.date ?? '').localeCompare(String(b.date ?? ''))
+    || String(a.session_id ?? '').localeCompare(String(b.session_id ?? ''))
+    || (Number(a.set_no) || 0) - (Number(b.set_no) || 0)
+  ));
+  for (let i = sorted.length - 1; i >= 0; i -= 1) {
+    if (isUnit(sorted[i]?.unit)) return sorted[i].unit;
+  }
+  return isUnit(fallbackUnit) ? fallbackUnit : null;
+}
+
 /* lift_history is one row per set; the chart wants one point per exposure, at
-   the session's top weight. */
-function exposures(rows) {
+   the session's top weight, plus the session's best estimated 1RM (full sets
+   preferred over partials, matching the iPhone app). */
+export function exposures(rows, fallbackUnit = null) {
+  const targetUnit = latestUnit(rows, fallbackUnit);
   const bySession = new Map();
   for (const r of rows ?? []) {
-    const current = bySession.get(r.session_id);
-    if (!current) bySession.set(r.session_id, { date: r.date, weight: r.weight, unit: r.unit, reps: [r.reps] });
-    else {
+    let current = bySession.get(r.session_id);
+    if (!current) {
+      current = {
+        session_id: r.session_id,
+        date: r.date,
+        weight: r.weight,
+        unit: r.unit,
+        reps: [r.reps],
+        fullE1rm: null,
+        anyE1rm: null,
+      };
+      bySession.set(r.session_id, current);
+    } else {
       current.weight = Math.max(Number(current.weight) || 0, Number(r.weight) || 0);
       current.reps.push(r.reps);
     }
+
+    const rawWeight = r.weight === null || r.weight === undefined || r.weight === '' ? null : Number(r.weight);
+    const reps = r.reps === null || r.reps === undefined || r.reps === '' ? null : Number(r.reps);
+    if (rawWeight !== null && reps !== null) {
+      const load = isUnit(targetUnit)
+        ? toUnit(rawWeight, isUnit(r.unit) ? r.unit : targetUnit, targetUnit)
+        : rawWeight;
+      const est = estimatedOneRepMax(load, reps);
+      if (est !== null) {
+        current.anyE1rm = current.anyE1rm === null ? est : Math.max(current.anyE1rm, est);
+        if (!r.partial) {
+          current.fullE1rm = current.fullE1rm === null ? est : Math.max(current.fullE1rm, est);
+        }
+      }
+    }
   }
-  return [...bySession.values()].sort((a, b) => String(a.date).localeCompare(String(b.date)));
+  return [...bySession.values()]
+    .map(({ session_id, date, weight, unit, reps, fullE1rm, anyE1rm }) => ({
+      session_id,
+      date,
+      weight,
+      unit,
+      reps,
+      e1rm: fullE1rm ?? anyE1rm,
+      e1rmUnit: targetUnit,
+    }))
+    .sort((a, b) => String(a.date).localeCompare(String(b.date))
+      || String(a.session_id ?? '').localeCompare(String(b.session_id ?? '')));
 }
 
 function defaultMonth() {
@@ -159,7 +217,7 @@ function calendarCard(ym) {
   </div>`;
 }
 
-function liftCard(exerciseId, rangeKey) {
+function liftCard(exerciseId, rangeKey, metricKey) {
   const lifts = loggedLifts();
   if (lifts.length === 0) {
     return `<div class="card">
@@ -182,7 +240,7 @@ function liftCard(exerciseId, rangeKey) {
     <label>Lift<select data-action="pick-lift">${options}</select></label>`;
   if (rows === undefined) return `<div class="card">${header}<p class="muted small">Loading…</p></div>`;
 
-  const allExposures = exposures(rows);
+  const allExposures = exposures(rows, store.state.rules?.units?.weight);
   const cutoff = rangeSpec.days ? addDays(ymd(new Date()), -rangeSpec.days) : null;
   const shown = cutoff ? allExposures.filter((e) => e.date >= cutoff) : allExposures;
   if (shown.length === 0) {
@@ -192,41 +250,84 @@ function liftCard(exerciseId, rangeKey) {
     </div>`;
   }
 
-  const chart = line(
-    shown.map((e) => ({
-      x: e.date,
-      y: Number(e.weight),
-      label: fmtLoad(e.weight, e.unit, perHand),
-    })),
-    { title: picked.name },
-  );
+  const e1rmShown = shown.filter((e) => e.e1rm !== null);
+  const hasE1rm = e1rmShown.length > 0;
+  const activeMetric = metricKey === 'e1rm' && hasE1rm ? 'e1rm' : 'load';
 
-  const first = shown[0];
-  const last = shown.at(-1);
-  const best = shown.reduce((a, b) => (Number(b.weight) >= Number(a.weight) ? b : a), first);
-  const delta = Math.round(((Number(last.weight) || 0) - (Number(first.weight) || 0)) * 10) / 10;
-  const deltaSign = delta > 0 ? `+${delta}` : `${delta}`;
+  const metricSwitch = hasE1rm
+    ? `<div class="row wrap" style="margin-bottom:10px">
+        <div class="range-tabs" role="group" aria-label="Lift chart view">${LIFT_METRICS.map((m) => `<button class="range-tab${m.key === activeMetric ? ' on' : ''}" data-action="pick-lift-metric" data-metric="${m.key}" aria-pressed="${m.key === activeMetric}">${h(m.label)}</button>`).join('')}</div>
+      </div>`
+    : '';
 
-  const kpiHtml = `<div class="meta-bar" style="margin-top:10px">
-      <span class="meta-chip">Latest: <b>${fmtLoad(last.weight, last.unit, perHand)}</b> (${h(last.reps.join('/'))})</span>
-      <span class="meta-chip">Best: <b>${fmtLoad(best.weight, best.unit, perHand)}</b></span>
-      ${shown.length > 1 ? `<span class="meta-chip">Change: <b>${deltaSign} ${h(last.unit ?? '')}</b> (${shown.length} sessions)</span>` : ''}
+  let chart;
+  let kpiHtml;
+  let estimateNote = '';
+
+  if (activeMetric === 'e1rm') {
+    chart = line(
+      e1rmShown.map((e) => ({
+        x: e.date,
+        y: e.e1rm,
+        label: fmtLoad(e.e1rm, e.e1rmUnit, perHand),
+      })),
+      { title: `${picked.name} — Estimated 1RM` },
+    );
+
+    const firstE1rm = e1rmShown[0];
+    const lastE1rm = e1rmShown.at(-1);
+    const bestE1rm = e1rmShown.reduce((a, b) => (b.e1rm >= a.e1rm ? b : a), firstE1rm);
+    const e1rmDelta = Math.round((lastE1rm.e1rm - firstE1rm.e1rm) * 10) / 10;
+    const e1rmDeltaSign = e1rmDelta > 0 ? `+${e1rmDelta}` : `${e1rmDelta}`;
+    const e1rmUnitLabel = lastE1rm.e1rmUnit ? `${lastE1rm.e1rmUnit}${perHand ? '/hand' : ''}` : '';
+
+    kpiHtml = `<div class="meta-bar" style="margin-top:10px">
+      <span class="meta-chip">Latest est.: <b>${h(fmtLoad(lastE1rm.e1rm, lastE1rm.e1rmUnit, perHand))}</b></span>
+      <span class="meta-chip">Best est.: <b>${h(fmtLoad(bestE1rm.e1rm, bestE1rm.e1rmUnit, perHand))}</b></span>
+      ${e1rmShown.length > 1 ? `<span class="meta-chip">Change: <b>${h(e1rmDeltaSign)}${e1rmUnitLabel ? ` ${h(e1rmUnitLabel)}` : ''}</b> (${e1rmShown.length} sessions)</span>` : ''}
     </div>`;
+    estimateNote = '<p class="small muted" style="margin:6px 0 0">Estimated one-rep max from the best set each session.</p>';
+  } else {
+    chart = line(
+      shown.map((e) => ({
+        x: e.date,
+        y: Number(e.weight),
+        label: fmtLoad(e.weight, e.unit, perHand),
+      })),
+      { title: picked.name },
+    );
+
+    const first = shown[0];
+    const last = shown.at(-1);
+    const best = shown.reduce((a, b) => (Number(b.weight) >= Number(a.weight) ? b : a), first);
+    const delta = Math.round(((Number(last.weight) || 0) - (Number(first.weight) || 0)) * 10) / 10;
+    const deltaSign = delta > 0 ? `+${delta}` : `${delta}`;
+
+    kpiHtml = `<div class="meta-bar" style="margin-top:10px">
+      <span class="meta-chip">Latest: <b>${h(fmtLoad(last.weight, last.unit, perHand))}</b> (${h(last.reps.join('/'))})</span>
+      <span class="meta-chip">Best: <b>${h(fmtLoad(best.weight, best.unit, perHand))}</b></span>
+      ${shown.length > 1 ? `<span class="meta-chip">Change: <b>${h(deltaSign)} ${h(last.unit ?? '')}</b> (${shown.length} sessions)</span>` : ''}
+    </div>`;
+  }
 
   const recent = [...shown].reverse().slice(0, 12);
   const historyHtml = `<details style="margin-top:8px"><summary class="small muted">Session history (${shown.length} exposures)</summary>
-      <table class="vol"><thead><tr><th>#</th><th>Date</th><th class="n">Top Load</th><th class="n">Reps per Set</th></tr></thead>
+      <table class="vol"><thead><tr><th>#</th><th>Date</th><th class="n">${activeMetric === 'e1rm' ? 'Est. 1RM' : 'Top Load'}</th><th class="n">Reps per Set</th></tr></thead>
       <tbody>${recent.map((e, idx) => `<tr>
         <td class="mono muted">${shown.length - idx}</td>
         <td>${fmtDate(e.date)}</td>
-        <td class="n">${fmtLoad(e.weight, e.unit, perHand)}</td>
+        <td class="n">${activeMetric === 'e1rm'
+          ? h(fmtLoad(e.e1rm, e.e1rmUnit, perHand))
+          : h(fmtLoad(e.weight, e.unit, perHand))}</td>
         <td class="n">${h(e.reps.filter((r) => r !== null && r !== undefined).join(' / '))}</td>
       </tr>`).join('')}</tbody></table>
     </details>`;
 
   return `<div class="card">
     ${header}
+    ${metricSwitch}
     ${chart}
+    ${estimateNote}
     ${kpiHtml}
     ${historyHtml}
   </div>`;
@@ -413,6 +514,7 @@ export function dayDetailSheet(session, detail) {
 export function render(params = {}) {
   if (params.exerciseId !== undefined) currentState.exerciseId = params.exerciseId;
   if (params.range !== undefined) currentState.range = params.range;
+  if (LIFT_METRICS.some((m) => m.key === params.liftMetric)) currentState.liftMetric = params.liftMetric;
   if (params.month !== undefined) currentState.month = params.month;
   if (BODY_RANGES.some((r) => r.key === params.bodyRange)) currentState.bodyRange = params.bodyRange;
   if (typeof params.bodyAverage === 'boolean') currentState.bodyAverage = params.bodyAverage;
@@ -426,7 +528,7 @@ export function render(params = {}) {
   </div>`;
   return head
     + calendarCard(ym)
-    + liftCard(currentState.exerciseId, currentState.range)
+    + liftCard(currentState.exerciseId, currentState.range, currentState.liftMetric)
     + volumeCard()
     + bodyCard();
 }
@@ -456,6 +558,10 @@ export const actions = {
   'pick-range': (node) => {
     currentState.range = node.dataset.range;
     nav.go('progress', { ...currentState, range: node.dataset.range });
+  },
+  'pick-lift-metric': (node) => {
+    currentState.liftMetric = node.dataset.metric === 'e1rm' ? 'e1rm' : 'load';
+    nav.go('progress', { ...currentState, liftMetric: currentState.liftMetric });
   },
   'body-unit': (node) => {
     currentState.bodyUnit = node.dataset.unit === 'lb' ? 'lb' : 'kg';

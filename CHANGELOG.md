@@ -6,6 +6,13 @@ Fixes from the 1.0.0 review (`docs/ios-fixes.md`). The web app changes only
 where it now shares two screen constants and the one-rep-max estimate with the
 iPhone through `engine.js`.
 
+### Web app
+- The Lift Progression card can switch from top load to the estimated one-rep
+  max, worked out the same way as on the iPhone.
+- A save the server refuses with a client error is now rejected with a message
+  instead of being retried forever. No signal, timeouts and server errors are
+  still retried.
+
 ### Apple Watch
 - A set is logged at the weight lifted. Tap the weight to change it with the
   Digital Crown or the buttons, in the plan's own load steps; it never goes
