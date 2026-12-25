@@ -2,9 +2,9 @@
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { state } from '../app/js/store.js';
-import { render, weightPoints, actions } from '../app/js/screens-progress.js';
+import { render, weightPoints, exposures, actions } from '../app/js/screens-progress.js';
 import rulesExample from '../supabase/seed/rules.example.json' with { type: 'json' };
-import { isoWeekStart, ymd, addDays } from '../app/js/engine.js';
+import { isoWeekStart, ymd, addDays, estimatedOneRepMax, toUnit } from '../app/js/engine.js';
 
 // The volume card shows the current week, so the fixture has to be this week.
 const THIS_WEEK = isoWeekStart(ymd(new Date()));
@@ -210,4 +210,124 @@ test('the Average button toggles the average line', () => {
   assert.match(on, /avg 90\.5 kg/);
   assert.match(on, /data-action="body-average"[^>]*aria-pressed="true"/);
   render({ bodyAverage: false });
+});
+
+// ---- estimated one-rep max ----
+
+test('the lift card switches to estimated 1RM and shows the engine value', () => {
+  const rows = [
+    { session_id: 'm1', date: '2026-09-10', exercise_id: 'ex-1', set_no: 1, weight: 160, unit: 'lb', reps: 6, partial: false },
+    { session_id: 'm2', date: '2026-10-10', exercise_id: 'ex-1', set_no: 1, weight: 180, unit: 'lb', reps: 5, partial: false },
+  ];
+  reset({ liftHistory: { 'ex-1': rows } });
+
+  const loadHtml = render({ exerciseId: 'ex-1', range: 'all', liftMetric: 'load' });
+  assert.match(loadHtml, /data-action="pick-lift-metric" data-metric="load"[^>]*aria-pressed="true"/);
+  assert.match(loadHtml, /data-action="pick-lift-metric" data-metric="e1rm"[^>]*aria-pressed="false"/);
+  assert.match(loadHtml, /160 lb/);
+  assert.doesNotMatch(loadHtml, /Estimated 1RM/);
+
+  actions['pick-lift-metric']({ dataset: { metric: 'e1rm' } });
+  const e1rmHtml = render({ exerciseId: 'ex-1' });
+  assert.match(e1rmHtml, /data-action="pick-lift-metric" data-metric="e1rm"[^>]*aria-pressed="true"/);
+  assert.match(e1rmHtml, /Bench press — Estimated 1RM/);
+  assert.match(e1rmHtml, /Estimated one-rep max/);
+  assert.equal(estimatedOneRepMax(160, 6), 192);
+  assert.equal(estimatedOneRepMax(180, 5), 210);
+  assert.match(e1rmHtml, /192 lb/);
+  assert.match(e1rmHtml, /210 lb/);
+  assert.match(e1rmHtml, /\+18 lb/);
+  assert.match(e1rmHtml, /<th class="n">Est\. 1RM<\/th>/);
+  render({ liftMetric: 'load' });
+});
+
+test('per-session estimated 1RM picks the best full set, falls back to partials, and matches the lift unit', () => {
+  const rows = [
+    // Lighter weight with more reps yields the higher full-set estimate (220 vs 210).
+    { session_id: 'p1', date: '2026-09-01', exercise_id: 'ex-1', set_no: 1, weight: 180, unit: 'lb', reps: 5, partial: false },
+    { session_id: 'p1', date: '2026-09-01', exercise_id: 'ex-1', set_no: 2, weight: 165, unit: 'lb', reps: 10, partial: false },
+    // A higher partial set (266) is ignored when a full set (210) exists.
+    { session_id: 'p2', date: '2026-09-15', exercise_id: 'ex-1', set_no: 1, weight: 210, unit: 'lb', reps: 8, partial: true },
+    { session_id: 'p2', date: '2026-09-15', exercise_id: 'ex-1', set_no: 2, weight: 175, unit: 'lb', reps: 6, partial: false },
+    // When every set is partial, fall back to the highest partial (200 vs 180).
+    { session_id: 'p3', date: '2026-10-01', exercise_id: 'ex-1', set_no: 1, weight: 150, unit: 'lb', reps: 6, partial: true },
+    { session_id: 'p3', date: '2026-10-01', exercise_id: 'ex-1', set_no: 2, weight: 150, unit: 'lb', reps: 10, partial: true },
+  ];
+  const pts = exposures(rows, 'lb');
+  assert.deepEqual(pts.map((p) => p.e1rm), [220, 210, 200]);
+
+  // Mixed units convert into the latest session's unit via toUnit.
+  const mixed = [
+    { session_id: 'u1', date: '2026-09-01', exercise_id: 'ex-1', set_no: 1, weight: 100, unit: 'kg', reps: 6, partial: false },
+    { session_id: 'u2', date: '2026-10-01', exercise_id: 'ex-1', set_no: 1, weight: 225, unit: 'lb', reps: 5, partial: false },
+  ];
+  const mixedPts = exposures(mixed, 'kg');
+  assert.equal(mixedPts[0].e1rmUnit, 'lb');
+  assert.equal(mixedPts[0].e1rm, estimatedOneRepMax(toUnit(100, 'kg', 'lb'), 6));
+  assert.equal(mixedPts[1].e1rm, 262.5);
+
+  reset({ liftHistory: { 'ex-1': mixed } });
+  const html = render({ exerciseId: 'ex-1', range: 'all', liftMetric: 'e1rm' });
+  assert.match(html, /264\.6 lb/);
+  assert.match(html, /262\.5 lb/);
+  render({ liftMetric: 'load' });
+});
+
+test('the estimated 1RM chart respects the selected range', () => {
+  const today = ymd(new Date());
+  const rows = [
+    { session_id: 'r1', date: addDays(today, -90), exercise_id: 'ex-1', set_no: 1, weight: 150, unit: 'lb', reps: 6, partial: false },
+    { session_id: 'r2', date: addDays(today, -20), exercise_id: 'ex-1', set_no: 1, weight: 180, unit: 'lb', reps: 5, partial: false },
+    { session_id: 'r3', date: addDays(today, -5), exercise_id: 'ex-1', set_no: 1, weight: 200, unit: 'lb', reps: 6, partial: false },
+  ];
+  reset({ liftHistory: { 'ex-1': rows } });
+
+  const shortHtml = render({ exerciseId: 'ex-1', range: '8w', liftMetric: 'e1rm' });
+  const shortFig = shortHtml.match(/<figure class="chart-fig">[\s\S]*?<\/figure>/)[0];
+  assert.equal([...shortFig.matchAll(/class="dot"/g)].length, 2);
+  assert.match(shortFig, /210 lb/);
+  assert.match(shortFig, /240 lb/);
+  assert.doesNotMatch(shortHtml, /180 lb/);
+  assert.match(shortHtml, /\+30 lb/);
+
+  const allHtml = render({ exerciseId: 'ex-1', range: 'all', liftMetric: 'e1rm' });
+  const allFig = allHtml.match(/<figure class="chart-fig">[\s\S]*?<\/figure>/)[0];
+  assert.equal([...allFig.matchAll(/class="dot"/g)].length, 3);
+  assert.match(allFig, /180 lb/);
+  assert.match(allFig, /240 lb/);
+  assert.match(allHtml, /\+60 lb/);
+  render({ range: 'all', liftMetric: 'load' });
+});
+
+test('lifts with no usable load or reps show no broken 1RM chart and no NaN or null', () => {
+  const bwExercise = { id: 'ex-bw', name: 'Pull-up', primary_muscle: 'back', secondary_muscles: ['arms'], equipment: 'bodyweight', load_mode: 'total', active: true };
+  const cases = [
+    [{ session_id: 'bw1', date: '2026-10-01', exercise_id: 'ex-bw', set_no: 1, weight: null, unit: null, reps: 12, partial: false }],
+    [{ session_id: 'bw2', date: '2026-10-01', exercise_id: 'ex-bw', set_no: 1, weight: 0, unit: 'lb', reps: 10, partial: false }],
+    [{ session_id: 'bw3', date: '2026-10-01', exercise_id: 'ex-bw', set_no: 1, weight: 140, unit: 'lb', reps: null, partial: false }],
+  ];
+  for (const rows of cases) {
+    assert.equal(exposures(rows, 'lb')[0].e1rm, null);
+    reset({
+      exercises: [bwExercise],
+      liftState: [{ exercise_id: 'ex-bw', last_date: '2026-10-01', last_weight: rows[0].weight, last_unit: rows[0].unit }],
+      liftHistory: { 'ex-bw': rows },
+    });
+    const html = render({ exerciseId: 'ex-bw', range: 'all', liftMetric: 'e1rm' });
+    assert.doesNotMatch(html, /data-action="pick-lift-metric"/);
+    assert.doesNotMatch(html, /Estimated 1RM/);
+    assert.doesNotMatch(html, /Nothing logged yet/);
+    assert.doesNotMatch(html, /\bNaN\b|\bnull\b/);
+  }
+  render({ exerciseId: 'ex-1', range: 'all', liftMetric: 'load' });
+});
+
+test('a hostile exercise name is escaped in the estimated 1RM view', () => {
+  const nasty = structuredClone(EXERCISES);
+  nasty[0].name = '<img src=x onerror=alert(1)>';
+  reset({ exercises: nasty });
+  const html = render({ exerciseId: 'ex-1', range: 'all', liftMetric: 'e1rm' });
+  assert.doesNotMatch(html, /<img src=x/);
+  assert.match(html, /&lt;img src=x/);
+  render({ exerciseId: 'ex-1', range: 'all', liftMetric: 'load' });
 });
