@@ -186,4 +186,33 @@ final class WatchInboxAccountTests: XCTestCase {
         XCTAssertEqual(inbox.workoutSummary(for: F.today, userID: ownerID)?.durationMin, 30)
         XCTAssertNil(inbox.workoutSummary(for: F.today, userID: otherID))
     }
+
+    @MainActor
+    func testAnAccountSwitchDuringAnImportKeepsTheSetsOutOfTheOtherAccount() async throws {
+        let (backend, store) = await signedIn(ownerID)
+        let started = await TodayModel(store: store).start()
+        let sessionID = try XCTUnwrap(started)
+        await store.flush()
+        let opened = try XCTUnwrap(store.detail)
+        backend.data.sessions = [opened.session]
+        backend.sessionDetails[sessionID] = opened
+        store.close()
+        await store.load()
+
+        let other = otherID
+        backend.duringLoadSession = {
+            backend.userID = other
+            await store.load()
+        }
+        let inbox = WatchSessionInbox(fileURL: nil)
+        let outcome = await inbox.receive(summary, store: store)
+
+        XCTAssertEqual(store.currentUserID, otherID)
+        XCTAssertEqual(outcome, .queuedForConfirmation)
+        let queued = await store.outbox.all
+        XCTAssertFalse(queued.contains { $0.table == "sets" })
+        XCTAssertEqual(inbox.pending(for: ownerID).map(\.id), [summary.id])
+        XCTAssertEqual(inbox.pending(for: otherID), [])
+        XCTAssertNil(inbox.workoutSummary(for: F.today, userID: otherID))
+    }
 }

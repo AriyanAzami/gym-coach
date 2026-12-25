@@ -172,6 +172,12 @@ final class WatchSessionInbox {
         }
     }
 
+    private struct AccountChanged: LocalizedError {
+        var errorDescription: String? {
+            "The signed-in account changed during the import, so the Apple Watch workout was kept pending."
+        }
+    }
+
     private enum TargetSession {
         case open(SessionRecord)
         case closed(SessionRecord)
@@ -275,7 +281,7 @@ final class WatchSessionInbox {
                detail.session.date == summary.date,
                !detail.exercises.isEmpty {
                 do {
-                    let result = try await enqueueSets(from: summary, into: detail, store: store)
+                    let result = try await enqueueSets(from: summary, into: detail, userID: userID, store: store)
                     if let notice = Self.movedNotice(result.movedSets) { lastNotice = notice }
                     if result.allAccountedFor {
                         markProcessed(summary.id)
@@ -367,7 +373,7 @@ final class WatchSessionInbox {
         }
 
         do {
-            let result = try await enqueueSets(from: summary, into: detail, store: store)
+            let result = try await enqueueSets(from: summary, into: detail, userID: userID, store: store)
             if let notice = Self.movedNotice(result.movedSets) { lastNotice = notice }
             if result.allAccountedFor {
                 markProcessed(summary.id)
@@ -440,6 +446,7 @@ final class WatchSessionInbox {
     private func enqueueSets(
         from summary: WatchSessionSummary,
         into detail: SessionDetail,
+        userID: String?,
         store: TrainingStore
     ) async throws -> EnqueueResult {
         let sessionExerciseIDs = Set(detail.exercises.map(\.id))
@@ -450,7 +457,11 @@ final class WatchSessionInbox {
         }
         var outboxNumberByID: [String: (exercise: String, setNo: Int)] = [:]
 
-        for write in await store.outbox.all where write.table == "sets" {
+        let queued = await store.outbox.all
+        // Nothing waits between here and choosing the outbox to save into, so
+        // the sets cannot reach another account's queue after this check.
+        guard store.currentUserID == userID else { throw AccountChanged() }
+        for write in queued where write.table == "sets" {
             switch write.action {
             case .insert:
                 for row in write.decodedBody([SetInsert].self) ?? [] {
@@ -525,16 +536,18 @@ final class WatchSessionInbox {
                     into: "sets",
                     [pending.row],
                     queuedAt: store.now(),
-                    ownerUserID: store.currentUserID,
+                    ownerUserID: userID,
                     groupID: detail.session.id,
                     label: pending.label
                 )
             }
             let stamped = try await store.enqueue(writes)
-            for write in stamped {
-                store.apply(write)
+            if store.currentUserID == userID {
+                for write in stamped {
+                    store.apply(write)
+                }
+                store.flushSoon()
             }
-            store.flushSoon()
         }
 
         return EnqueueResult(
