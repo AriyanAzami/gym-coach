@@ -65,6 +65,9 @@ final class FakeTrainingBackend: TrainingBackend {
     var liftHistoryByExercise: [String: [LiftHistoryRow]] = [:]
     var loadError: (any Error)?
     var online = true
+    /// Runs once while the next session loads, to stand in for something that
+    /// happens during the wait.
+    var duringLoadSession: (@MainActor () async -> Void)?
     let server = FakeServer()
 
     init(data: TrainingData = TrainingFixture.data()) {
@@ -79,6 +82,10 @@ final class FakeTrainingBackend: TrainingBackend {
     }
 
     func loadSession(_ session: SessionRecord) async throws -> SessionDetail {
+        if let action = duringLoadSession {
+            duringLoadSession = nil
+            await action()
+        }
         guard online else { throw SupabaseError.transport("The Internet connection appears to be offline.") }
         if var stored = sessionDetails[session.id] {
             stored.session = session

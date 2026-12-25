@@ -318,7 +318,7 @@ final class WatchSyncTests: XCTestCase {
             store: store,
             alerts: FakeRestAlerts(),
             health: nil,
-            watchWorkout: { date in reloadedInbox.workoutSummary(for: date) }
+            watchWorkout: { date in reloadedInbox.workoutSummary(for: date, userID: store.currentUserID) }
         )
         await log.beginFinish()
         let form = try XCTUnwrap(log.finishForm)
