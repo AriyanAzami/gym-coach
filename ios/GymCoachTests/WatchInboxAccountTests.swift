@@ -121,4 +121,69 @@ final class WatchInboxAccountTests: XCTestCase {
         XCTAssertEqual(inbox.pending(for: ownerID).map(\.id), [earlier.id])
         XCTAssertEqual(inbox.pending(for: otherID), [])
     }
+
+    @MainActor
+    func testAWorkoutIsOnlyShownToTheAccountItWasKeptFor() async throws {
+        let file = FileManager.default.temporaryDirectory
+            .appending(path: "watch-inbox-\(UUID().uuidString)")
+            .appending(path: "inbox.json")
+        let inbox = WatchSessionInbox(fileURL: file)
+        let (_, ownerStore) = await signedIn(ownerID)
+        _ = await inbox.receive(summary, store: ownerStore)
+        let (_, otherStore) = await signedIn(otherID)
+        _ = await inbox.receive(summary, store: otherStore)
+
+        XCTAssertEqual(inbox.workoutSummary(for: F.today, userID: ownerID)?.durationMin, 30)
+        XCTAssertNil(inbox.workoutSummary(for: F.today, userID: otherID))
+        XCTAssertNil(inbox.workoutSummary(for: F.today, userID: nil))
+
+        var otherSummary = summary
+        otherSummary.id = "watch-run-other-account"
+        otherSummary.workout = WorkoutSummary(durationMin: 45)
+        _ = await inbox.receive(otherSummary, store: otherStore)
+
+        let reopened = WatchSessionInbox(fileURL: file)
+        XCTAssertEqual(reopened.workoutSummary(for: F.today, userID: ownerID)?.durationMin, 30)
+        XCTAssertEqual(reopened.workoutSummary(for: F.today, userID: otherID)?.durationMin, 45)
+    }
+
+    @MainActor
+    func testAnImportedWorkoutStaysWithTheAccountThatImportedIt() async throws {
+        let inbox = WatchSessionInbox(fileURL: nil)
+        let (_, ownerStore) = await signedIn(ownerID)
+        _ = await inbox.receive(summary, store: ownerStore)
+        let inserted = await inbox.confirm(summary.id, today: TodayModel(store: ownerStore), store: ownerStore)
+        XCTAssertEqual(inserted, 1)
+        XCTAssertTrue(inbox.pendingSummaries.isEmpty)
+
+        XCTAssertEqual(inbox.workoutSummary(for: F.today, userID: ownerID)?.durationMin, 30)
+        XCTAssertNil(inbox.workoutSummary(for: F.today, userID: otherID))
+    }
+
+    @MainActor
+    func testWorkoutsAnOlderVersionSavedWithoutAnAccountAreShownToNobody() throws {
+        let file = FileManager.default.temporaryDirectory
+            .appending(path: "watch-inbox-\(UUID().uuidString)")
+            .appending(path: "inbox.json")
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        struct Legacy: Encodable {
+            var pending: [WatchSessionSummary]
+            var processedIDs: [String]
+            var workoutsByDate: [String: WorkoutSummary]
+            var owners: [String: String]
+        }
+        let earlier = F.today.adding(days: -2)
+        try JSONEncoder().encode(Legacy(
+            pending: [summary],
+            processedIDs: [],
+            workoutsByDate: [earlier.description: WorkoutSummary(durationMin: 50)],
+            owners: [summary.id: ownerID]
+        )).write(to: file)
+
+        let inbox = WatchSessionInbox(fileURL: file)
+        XCTAssertNil(inbox.workoutSummary(for: earlier, userID: ownerID))
+        XCTAssertNil(inbox.workoutSummary(for: earlier, userID: otherID))
+        XCTAssertEqual(inbox.workoutSummary(for: F.today, userID: ownerID)?.durationMin, 30)
+        XCTAssertNil(inbox.workoutSummary(for: F.today, userID: otherID))
+    }
 }

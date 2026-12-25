@@ -160,7 +160,7 @@ struct ProgressScreenView: View {
             PlateCard {
                 VStack(alignment: .leading, spacing: Space.s) {
                     HStack(alignment: .firstTextBaseline, spacing: Space.xs) {
-                        Text(model.liftMetric == .topLoad ? "Top set load" : "Estimated 1RM (Epley, iPhone only)")
+                        Text(model.liftMetric == .topLoad ? "Top set load" : "Estimated 1RM (Epley)")
                             .font(.headline)
                             .foregroundStyle(Palette.ink)
                         if active.perHand { PerHandBadge() }

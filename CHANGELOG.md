@@ -34,10 +34,10 @@ iPhone through `engine.js`.
   reply is recognised instead of saved twice. Calendar windows keep their id
   across Save taps.
 - An Apple Watch workout kept for one account is never imported into another.
+- The Finish sheet fills in Watch duration and heart rate only from the
+  signed-in account's own workouts.
 - Units, the one-rep-max estimate, the deload-request marker and the weigh-in
-  matching now come from `engine.js`, the same code the web app runs. The
-  one-rep-max chart is labelled iPhone only, since the web app does not show
-  it yet.
+  matching now come from `engine.js`, the same code the web app runs.
 - Removed the unused Watch "workout finished" message.
 
 ## 1.0.0 (2026-12-19)
